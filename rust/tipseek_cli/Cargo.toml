@@ -1,6 +1,6 @@
 [package]
 name = "tipseek_cli"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,3 +14,6 @@ path = "src/main.rs"
 gm2_tools = { path = "../gm2_tools" }
 sha2 = "0.10"
 uce_filter_core = { path = "../uce_filter_core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

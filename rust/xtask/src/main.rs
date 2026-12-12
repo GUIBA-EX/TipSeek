@@ -94,7 +94,7 @@ fn build(root: &Path) -> io::Result<()> {
         fs::remove_file(&entrypoint)?;
     }
     make_entrypoint(Path::new("bin/tipseek-rust"), &entrypoint)?;
-    write_release_metadata(root, &cli, &bin_dir)
+    write_release_metadata(&cli, &bin_dir)
 }
 
 fn sha256(path: &Path) -> io::Result<String> {
@@ -111,20 +111,7 @@ fn sha256(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn release_version(root: &Path) -> io::Result<String> {
-    let manifest = fs::read_to_string(root.join("rust/tipseek_cli/Cargo.toml"))?;
-    manifest
-        .lines()
-        .map(str::trim)
-        .find_map(|line| {
-            line.strip_prefix("version = ")
-                .and_then(|value| value.trim_matches('"').split_whitespace().next())
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CLI package version is missing"))
-}
-
-fn write_release_metadata(root: &Path, cli: &Path, bin_dir: &Path) -> io::Result<()> {
+fn write_release_metadata(cli: &Path, bin_dir: &Path) -> io::Result<()> {
     let mut files = fs::read_dir(bin_dir)?.collect::<Result<Vec<_>, _>>()?;
     files.sort_by_key(|entry| entry.file_name());
     let checksums = files
@@ -138,7 +125,7 @@ fn write_release_metadata(root: &Path, cli: &Path, bin_dir: &Path) -> io::Result
         cli.join("SHA256SUMS"),
         format!("{}\n", checksums.join("\n")),
     )?;
-    let version = release_version(root)?;
+    let version = env!("CARGO_PKG_VERSION");
     let mut namespace_digest = Sha256::new();
     namespace_digest.update(version.as_bytes());
     namespace_digest.update(b"\n");

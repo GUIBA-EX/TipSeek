@@ -64,7 +64,7 @@ Most read-recovery commands require the following. `gene-resolve` and `gene-tree
 
 ### 2.1 Sample table
 
-Each row represents one sample. Single-end data use two columns; paired-end data use three:
+UCE extraction requires three fields (sample ID, R1 and R2) and distinct mate files. Two columns remain valid for workflows that accept single-end input.
 
 ```text
 Sample_A	/data/reads/Sample_A_R1.fq.gz	/data/reads/Sample_A_R2.fq.gz
@@ -73,6 +73,10 @@ Sample_C	/data/reads/Sample_C_R1.fq.gz	/data/reads/Sample_C_R2.fq.gz
 ```
 
 Absolute paths are recommended. Sample names must be unique. For `population`, optional `population` and `batch` fields may follow R2; leave the R2 field empty for single-end samples with metadata. Population analysis writes a manifest linking the original names to internal directory and VCF sample IDs.
+
+Use a dedicated directory for each analysis. Generic `--resume` verifies a completed run against its version, components, options, references, sample table, read paths and metadata, and output inventory. Rerun in a fresh directory after an interruption, a failed check or a legacy run without checksums. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree commands reject generic resume. Use `--population-start-at` for population analysis.
+
+`cli/tipseek --version [--verbose]` · `cli/tipseek filter --help` · `cli/tipseek assemble --help`
 
 ### 2.2 Reference directory
 

@@ -24,6 +24,8 @@ const FASTA_EXTENSIONS: &[&str] = &["fa", "fas", "fasta"];
 
 #[path = "../gene_annotation/family_scheduler.rs"]
 mod family_scheduler;
+#[path = "../gene_annotation/replay_guard.rs"]
+mod replay_guard;
 #[path = "../gene_annotation/sco_rebuild.rs"]
 mod sco_rebuild;
 
@@ -3491,7 +3493,7 @@ fn main() -> io::Result<()> {
                 .cloned()
                 .unwrap_or_else(|| "julia".into()),
         ),
-        "recover-sco" => sco_rebuild::recover_with_reads(
+        "recover-sco" => replay_guard::replay(
             &option_path(&options, "--annotation"),
             &option_path(&options, "--input"),
             &option_path(&options, "--out"),
@@ -3531,7 +3533,13 @@ fn main() -> io::Result<()> {
                 .get("--sco-reference")
                 .and_then(|v| v.first())
                 .cloned(),
-        ),
+        )
+        .and_then(|_| {
+            replay_guard::seal(
+                &option_path(&options, "--out"),
+                &option_path(&options, "--input"),
+            )
+        }),
         _ => usage(),
     }
 }

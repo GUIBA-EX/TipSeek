@@ -606,6 +606,70 @@ mod tests {
         }
         fs::write(cached.join("manifest/id_map.tsv"), ids).unwrap();
         fs::write(cached.join("manifest/reference_translation.tsv"),"family_id\treference_sequence\tprotein_id\tsource\tstrand\tframe\tnucleotide_length\tamino_acid_length\tinternal_stops\tambiguous_amino_acids\tstarts_with_methionine\tterminal_stop\tselection_score\tselected\tstatus\n").unwrap();
+        let protected = root.join("validated");
+        let replay = |out: &Path| {
+            super::super::replay_guard::replay(
+                &cached,
+                &input,
+                out,
+                1,
+                None,
+                None,
+                ModelConfig::default(),
+                None,
+            )
+        };
+        super::super::replay_guard::seal(&cached, &input).unwrap();
+        assert!(replay(&cached).is_err());
+        assert_eq!(
+            fs::read_to_string(cached.join("sco/fam.fasta")).unwrap(),
+            ">old\nNNN\n"
+        );
+        for key in [
+            "samples/A/candidates/fam.fasta",
+            "raw_exonerate/B/fam/TSK000001.vulgar",
+            "manifest/derived_proteins/fam.faa",
+            "manifest/id_map.tsv",
+        ] {
+            let path = if key.starts_with("samples/") {
+                input.join(key)
+            } else {
+                cached.join(key)
+            };
+            let original = fs::read(&path).unwrap();
+            let mut changed = original.clone();
+            let position = changed.len() - 2;
+            changed[position] ^= 1;
+            fs::write(&path, changed).unwrap();
+            assert!(replay(&protected)
+                .unwrap_err()
+                .to_string()
+                .contains("changed SCO cache input"));
+            assert!(!protected.exists());
+            fs::write(&path, original).unwrap();
+        }
+        replay(&protected).unwrap();
+        assert!(replay(&protected).is_err());
+        assert_eq!(
+            read_raw_fasta(&protected.join("sco/fam.fasta"))
+                .unwrap()
+                .len(),
+            2
+        );
+        fs::rename(input.join("samples/B"), root.join("B")).unwrap();
+        replay(&root.join("subset")).unwrap();
+        assert_eq!(
+            read_raw_fasta(&root.join("subset/sco/fam.fasta"))
+                .unwrap()
+                .len(),
+            1
+        );
+        fs::rename(input.join("samples/A"), root.join("A")).unwrap();
+        assert!(replay(&root.join("empty")).is_err());
+        assert!(!root.join("empty").exists());
+        for sample in ["A", "B"] {
+            fs::rename(root.join(sample), input.join("samples").join(sample)).unwrap();
+        }
         for workers in [1, 3] {
             let out = root.join(format!("recovery{workers}"));
             recover(

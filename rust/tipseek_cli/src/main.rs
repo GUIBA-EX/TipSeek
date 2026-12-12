@@ -2,6 +2,7 @@
 //!
 //! The public CLI is implemented in Rust and does not require a Python runtime.
 
+mod integrity;
 mod profile_spans;
 mod rescue_qc;
 mod uce_recruit;
@@ -6210,6 +6211,15 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
     let mut rows = vec![
         "field\tvalue".into(),
         "schema_version\t1".into(),
+        format!("commit\t{}", env!("TIPSEEK_COMMIT")),
+        format!(
+            "cli_sha256\t{}",
+            file_sha256(&env::current_exe().map_err(|e| e.to_string())?)?
+        ),
+        format!(
+            "filter_k\t{}\nstep\t{}\nrecruitment\t{}\nrescue\t{}",
+            opt.kf, opt.step, opt.uce_recruit_mode, opt.rescue
+        ),
         format!("tool_version\t{}", env!("CARGO_PKG_VERSION")),
         format!("commands\t{}", manifest_value(opt.commands.join(","))),
         format!("assembly_mode\t{}", manifest_value(&opt.assembly_mode)),
@@ -6228,6 +6238,40 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
             manifest_value(manifest_arguments(&opt.raw))
         ),
     ];
+    if opt.assembly_mode == "uce" {
+        let rounds = if opt.rescue {
+            raw_number::<usize>(
+                &opt.raw,
+                &["--uce-rescue-rounds"],
+                DEFAULT_UCE_RESCUE_ROUNDS,
+                "--uce-rescue-rounds",
+            )?
+            .clamp(1, 2)
+        } else {
+            0
+        };
+        rows.push(format!("rescue_rounds\t{rounds}"));
+    }
+    let bins = components()?;
+    for name in [
+        "uce_filter",
+        "main_assembler-rust",
+        "main_assembler-original-rust",
+        "MainFilterNew",
+        "main_refilter_new",
+        "gene_workflow",
+        "gm2_stats",
+        "merge_seq",
+        "build_trimed",
+        "fix_alignment",
+        "build_consensus",
+        "main_population",
+    ] {
+        let path = bins.join(name);
+        if path.is_file() {
+            rows.push(format!("component.{name}\t{}", file_sha256(&path)?));
+        }
+    }
     for sample in samples {
         rows.push(format!(
             "sample.{}.read1\t{}",
@@ -6261,16 +6305,24 @@ fn resume_completed_workflow(opt: &Options, samples: &[Sample]) -> Result<bool, 
     let output = Path::new(&opt.output);
     let existing_manifest = fs::read_to_string(output.join("workflow_manifest.tsv"))
         .map_err(|_| "--resume requires an existing workflow_manifest.tsv".to_string())?;
-    if existing_manifest != workflow_manifest_text(opt, samples)? {
-        return Err(
-            "--resume refused: current inputs or options do not match workflow_manifest.tsv".into(),
-        );
+    let expected = workflow_manifest_text(opt, samples)?;
+    if existing_manifest != expected {
+        let field = expected
+            .lines()
+            .find(|line| !existing_manifest.lines().any(|old| old == *line))
+            .and_then(|line| line.split_once('\t'))
+            .map_or("fields", |(key, _)| key);
+        return Err(format!("--resume refused: {field} differs from workflow_manifest.tsv; rerun in a fresh directory"));
     }
     let status = fs::read_to_string(output.join("workflow_status.tsv"))
         .map_err(|_| "--resume requires an existing successful workflow_status.tsv".to_string())?;
+    if status.lines().any(|line| line == "state\trunning") {
+        return Err("--resume refused: previous workflow was interrupted before completion; rerun in a fresh directory".into());
+    }
     if !status.lines().any(|line| line == "state\tsucceeded") {
         return Err("--resume refused: previous workflow did not complete successfully; rerun without --resume".into());
     }
+    integrity::verify(output, opt.commands.iter().any(|c| c == "assemble"))?;
     Ok(true)
 }
 
@@ -6310,6 +6362,8 @@ fn json_string(value: impl std::fmt::Display) -> String {
 }
 
 fn write_workflow_status(
+    started: u128,
+    elapsed: u128,
     output: &Path,
     commands: &[String],
     result: &Result<(), String>,
@@ -6319,8 +6373,8 @@ fn write_workflow_status(
         Err(error) => ("failed", error_kind(error), manifest_value(error)),
     };
     let text = format!(
-        "field\tvalue\nschema_version\t1\nstate\t{state}\nerror_kind\t{kind}\ncommands\t{}\nerror\t{error}\n",
-        manifest_value(commands.join(",")),
+        "field\tvalue\nschema_version\t1\nstate\t{state}\nrun_id\t{started}-{}\nstart_unix_ms\t{started}\nelapsed_ms\t{elapsed}\nend_unix_ms\t{}\nexit_code\t{}\nerror_kind\t{kind}\ncommands\t{}\nerror\t{error}\n",
+        std::process::id(),started+elapsed,u8::from(result.is_err()),manifest_value(commands.join(",")),
     );
     let path = output.join("workflow_status.tsv");
     let temporary = output.join("workflow_status.tsv.tmp");
@@ -6333,12 +6387,80 @@ fn execute_with_status(opt: Options) -> Result<(), String> {
     let commands = opt.commands.clone();
     let log_format = opt.log_format.clone();
     let resume = opt.resume;
-    let result = execute_native(opt);
+    let standalone = commands.iter().any(|c| {
+        matches!(
+            c.as_str(),
+            "mito"
+                | "profiling"
+                | "te"
+                | "rad"
+                | "rad-validate"
+                | "rad-probe"
+                | "gene-tree"
+                | "gene-resolve"
+        )
+    }) || commands == ["population"];
+    if resume && standalone {
+        return Err("--resume is unsupported for this command; use its own stage controls".into());
+    }
+    if opt.assembly_mode == "uce"
+        && !standalone
+        && !opt.samples.is_empty()
+        && commands
+            .iter()
+            .any(|c| matches!(c.as_str(), "filter" | "refilter" | "assemble"))
+    {
+        let samples = read_samples_with_directory_creation(&opt.samples, &output, false)?;
+        integrity::validate_pairs(&samples)?;
+    }
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let timer = Instant::now();
+    let _lock = if (!standalone || output.is_dir()) && !output.as_os_str().is_empty() {
+        if !resume {
+            fs::create_dir_all(&output).map_err(|e| format!("{}: {e}", output.display()))?;
+        }
+        Some(integrity::lock(&output)?)
+    } else {
+        None
+    };
+    if !standalone && !resume {
+        let root = Path::new(&opt.output);
+        let temp = root.join("workflow_status.tsv.tmp");
+        fs::write(
+            &temp,
+            format!(
+                "field\tvalue\nstate\trunning\nrun_id\t{started}-{}\nstart_unix_ms\t{started}\n",
+                std::process::id()
+            ),
+        )
+        .and_then(|_| fs::rename(temp, root.join("workflow_status.tsv")))
+        .map_err(|e| e.to_string())?;
+    }
+    let mut result = execute_native(opt);
+    if result.is_ok() && !resume && !standalone {
+        result = integrity::outputs(&output, commands.iter().any(|c| c == "assemble")).and_then(
+            |text| {
+                let temp = output.join("workflow_outputs.tsv.tmp");
+                fs::write(&temp, text)
+                    .and_then(|_| fs::rename(temp, output.join("workflow_outputs.tsv")))
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
     // Do not create a new directory merely to report an early validation
     // failure. Once a workflow has created its output root, the status file is
     // an atomic terminal record for users and batch schedulers.
     if !resume && !output.as_os_str().is_empty() && output.is_dir() {
-        if let Err(status_error) = write_workflow_status(&output, &commands, &result) {
+        if let Err(status_error) = write_workflow_status(
+            started,
+            timer.elapsed().as_millis(),
+            &output,
+            &commands,
+            &result,
+        ) {
             return match result {
                 Ok(()) => Err(format!("Unable to write workflow status: {status_error}")),
                 Err(error) => Err(format!(
@@ -6919,12 +7041,6 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
             return Err("UCE assembly requires --assembler-implementation auto or uce-rust".into());
         }
     }
-    if is_uce && samples.iter().any(|sample| sample.read2.is_none()) {
-        return Err(
-            "UCE workflow requires paired input; two-column sample lists retain the legacy duplicated-mate convention"
-                .into(),
-        );
-    }
     if is_uce
         && !opt.legacy_uce_filter
         && opt.commands.iter().any(|command| command == "refilter")
@@ -7225,7 +7341,29 @@ Detected auto budget: {workers} ({source})"
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--version"] || args == ["--version", "--verbose"] {
+        println!("TipSeek {}", env!("CARGO_PKG_VERSION"));
+        if args.len() == 2 {
+            println!(
+                "Commit: {}\nTarget: {}\nRust: {}\nBuild: {}",
+                env!("TIPSEEK_COMMIT"),
+                env!("TIPSEEK_TARGET"),
+                env!("TIPSEEK_RUST"),
+                env!("TIPSEEK_PROFILE")
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        println!("TipSeek {} | --version [--verbose] | --workflow-profile | --resume (verify completed output) | --cleanup-intermediates --cleanup-dry-run",env!("CARGO_PKG_VERSION"));
+        match args.first().map(String::as_str) {
+            Some("filter")=>println!("filter: -kf INT -s INT --assembly-mode gene|exon|uce. UCE requires independent R1 and R2 files."),
+            Some("assemble")=>println!("assemble: -ka INT --assembly-mode gene|exon|uce --uce-rescue-rounds 1|2"),
+            Some("population")=>println!("population: --engine pseudoref|panref|panrefv2 --population-start-at STAGE"),
+            Some("mito")=>println!("mito: -r REFERENCE.gb -f SAMPLES -o OUTPUT --max-reads INT"),
+            Some("profiling")=>println!("profiling: requires themisto in PATH. Copy recovery requires distinct paired files."),
+            _=>()
+        }
         print_help();
         return ExitCode::SUCCESS;
     }
@@ -7988,19 +8126,14 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // Component selection depends on process-wide environment variables.
+    static COMPONENT_ENV_LOCK: Mutex<()> = Mutex::new(());
+
     #[cfg(unix)]
     #[test]
     fn uce_two_sample_fixture_respects_budget_and_stops_after_a_failure() {
         use std::os::unix::fs::PermissionsExt;
-        use std::sync::OnceLock;
-
-        // Environment variables select workflow components, so serialize this
-        // end-to-end test with any future component-directory tests.
-        static COMPONENT_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _guard = COMPONENT_ENV_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap();
+        let _guard = COMPONENT_ENV_LOCK.lock().unwrap();
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -8812,6 +8945,7 @@ mod tests {
 
     #[test]
     fn resume_requires_an_exact_successful_workflow() {
+        let _guard = COMPONENT_ENV_LOCK.lock().unwrap();
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -8843,7 +8977,13 @@ mod tests {
         .unwrap();
         let samples = read_samples(&initial_options.samples, &output).unwrap();
         write_workflow_manifest(&initial_options, &samples).unwrap();
-        write_workflow_status(&output, &initial_options.commands, &Ok(())).unwrap();
+        fs::write(output.join("result.fasta"), ">test\nACGT\n").unwrap();
+        fs::write(
+            output.join("workflow_outputs.tsv"),
+            integrity::outputs(&output, true).unwrap(),
+        )
+        .unwrap();
+        write_workflow_status(0, 0, &output, &initial_options.commands, &Ok(())).unwrap();
         let resume_options = parse(&[
             "filter".into(),
             "assemble".into(),

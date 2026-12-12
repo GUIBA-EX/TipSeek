@@ -14,7 +14,7 @@
 
 TipSeek 是面向短读长测序数据的 Rust 原生工具包。它通过统一入口完成参考引导的 reads 招募、目标序列组装、证据汇总和 cohort 分析，适用于 genome skimming、target capture、核基因家族、UCE、动物线粒体、RAD 补充及无参考 repeatome。发布版运行时不依赖 Python。
 
-当前版本：[v1.6.10](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.6.10)。增加质量感知的 ITS2 多拷贝恢复与保守分相，将 profiling 专用参数精简为三个，并修复共享索引复用；见 [Profiling 指南](docs/profiling_ZH.md)和 [WGS 验证](docs/development/profiling-parameter-validation.md)。
+当前源码版本为 **v1.6.11**。本版改进 UCE 双端检查、结果复用和 SCO 缓存验证。运行 `cli/tipseek --version --verbose` 查看构建信息。
 
 ## 相比 GeneMiner2
 
@@ -106,7 +106,7 @@ UCE 结果应首先检查：
 ## 可复现运行
 
 - `workflow_manifest.tsv` 记录命令、版本、关键参数、参考与样本表 SHA-256，以及输入 reads 元数据。
-- `workflow_status.tsv` 原子记录 `succeeded` 或 `failed`；`--resume` 只在输入、参数和成功状态完全一致时返回已有结果。
+- 在独立目录中运行每项分析。通用 `--resume` 只复用已成功完成的整次运行，核对版本、组件、参数、参考、样本表、reads 路径与元数据，以及结果清单。旧输出缺少校验信息、运行中断或结果变化时，请在新目录重新运行。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请使用 `--population-start-at`。
 - `--workflow-profile` 仅记录时间与 I/O，不改变分析；`--cleanup-dry-run` 可在删除可再生中间文件前生成审核清单。
 
 ## 文档

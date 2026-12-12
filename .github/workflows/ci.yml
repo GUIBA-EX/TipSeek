@@ -52,8 +52,26 @@ jobs:
         run: |
           test -s cli/SHA256SUMS
           test -s cli/SBOM.spdx.json
+      - name: Verify installed binaries and UCE recovery
+        run: |
+          (cd cli && sha256sum -c SHA256SUMS)
+          python3 scripts/check_distribution.py
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$(cli/tipseek --version)" = "TipSeek ${GITHUB_REF_NAME#v}"
+          fi
       - name: Check CLI entry point
         run: cli/tipseek -h
+
+  apple:
+    name: Apple silicon
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.87.0
+      - run: test "$(uname -m)" = arm64
+      - run: cargo test --locked --workspace
+      - run: cargo run --locked -p xtask -- build
+      - run: python3 scripts/check_distribution.py
 
   dependencies:
     name: Dependency policy

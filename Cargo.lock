@@ -243,6 +243,7 @@ dependencies = [
  "flate2",
  "libc",
  "png",
+ "sha2",
 ]
 
 [[package]]
@@ -544,9 +545,10 @@ dependencies = [
 
 [[package]]
 name = "tipseek_cli"
-version = "0.1.0"
+version = "1.6.11"
 dependencies = [
  "gm2_tools",
+ "libc",
  "sha2",
  "uce_filter_core",
 ]
@@ -656,7 +658,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.6.11"
 dependencies = [
  "sha2",
 ]

@@ -14,7 +14,7 @@
 
 TipSeek is a Rust-native toolkit for short-read recovery and analysis. Through one entry point, it performs reference-guided read recruitment, target assembly, evidence reporting, and cohort analysis for genome skimming, target capture, nuclear gene families, UCEs, animal mitochondria, RAD augmentation, and reference-free repeatomes. Release builds require no Python runtime.
 
-Current release: [v1.6.10](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.6.10). Adds quality-aware ITS2 multi-copy recovery and conservative phasing, simplifies profiling to three specific options, and fixes shared-index reuse. See the [profiling guide](docs/profiling_EN.md) and [WGS validation](docs/development/profiling-parameter-validation.md).
+This source tree is **v1.6.11**. It adds UCE mate checks, output verification and SCO cache validation. Run `cli/tipseek --version --verbose` for build details.
 
 ## Beyond GeneMiner2
 
@@ -106,7 +106,7 @@ Inspect these UCE outputs first:
 ## Reproducible runs
 
 - `workflow_manifest.tsv` records the command, version, key options, reference and manifest SHA-256 values, and input-read metadata.
-- `workflow_status.tsv` atomically records `succeeded` or `failed`. `--resume` reuses output only when the inputs, options, and successful state match exactly.
+- Use a dedicated directory for each analysis. Generic `--resume` verifies a completed run against its version, components, options, references, sample table, read paths and metadata, and output inventory. Rerun in a fresh directory after an interruption, a failed check or a legacy run without checksums. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree commands reject generic resume. Use `--population-start-at` for population analysis.
 - `--workflow-profile` records timing and I/O without changing the analysis. `--cleanup-dry-run` previews removable intermediate files before cleanup.
 
 ## Documentation

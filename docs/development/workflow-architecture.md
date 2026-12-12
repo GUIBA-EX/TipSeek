@@ -156,3 +156,7 @@ sum(stage.memory_mib) <= --memory-limit-mib（若设置）
 - 不把所有候选结果强制统一成一个格式。
 - 不因重构修改 canonical k-mer、过滤阈值、组装选择、闭环判定或输出顺序。
 - 不把 MAFFT/IQ-TREE/ASTRAL 变成运行核心的硬依赖。
+
+## 运行记录与结果验证
+
+使用通用运行清单的流程会先写入 `running`，结束时写入 `succeeded` 或 `failed`。强制中止后遗留的 `running` 会阻止复用。终态记录包含运行 ID、起止时间、耗时和退出码。成功后 `workflow_outputs.tsv` 记录输出目录内普通文件的相对路径、字节数和 SHA-256，排除运行控制文件以及完成组装后样本目录中的 `filtered/` 和 `filtered_pe/`。新增文件也会触发重新核对，请将个人笔记保存在其他位置。

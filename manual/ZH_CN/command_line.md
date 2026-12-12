@@ -64,7 +64,7 @@ cli/tipseek -h
 
 ### 2.1 样本表
 
-每行表示一个样本。单端数据使用两列，双端数据使用三列：
+UCE 提取需要三个字段（样本名、R1、R2），R1 和 R2 必须是独立文件。两列样本表仍可用于支持单端输入的工作流。
 
 ```text
 Sample_A	/data/reads/Sample_A_R1.fq.gz	/data/reads/Sample_A_R2.fq.gz
@@ -73,6 +73,10 @@ Sample_C	/data/reads/Sample_C_R1.fq.gz	/data/reads/Sample_C_R2.fq.gz
 ```
 
 建议使用绝对路径。样本名应保持唯一；`population` 可在 R2 后追加可选的 `population` 与 `batch` 列，单端样本若填写元数据则应保留空 R2 列；population 会另行生成内部样本名和 VCF 样本名的对应表。
+
+在独立目录中运行每项分析。通用 `--resume` 只复用已成功完成的整次运行，核对版本、组件、参数、参考、样本表、reads 路径与元数据，以及结果清单。旧输出缺少校验信息、运行中断或结果变化时，请在新目录重新运行。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请使用 `--population-start-at`。
+
+`cli/tipseek --version [--verbose]` · `cli/tipseek filter --help` · `cli/tipseek assemble --help`
 
 ### 2.2 参考序列目录
 

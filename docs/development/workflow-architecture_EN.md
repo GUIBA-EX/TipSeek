@@ -156,3 +156,7 @@ This avoids oversubscription from multiplying sample workers by child-tool threa
 - Do not force all candidate results into one format.
 - Do not change canonical k-mers, filtering thresholds, assembly selection, circularity decisions, or output ordering as a side effect of orchestration work.
 - Do not make MAFFT, IQ-TREE, or ASTRAL hard dependencies of the execution core.
+
+## Run records and output verification
+
+Workflows using the shared manifest record `running` before execution and `succeeded` or `failed` on exit. A stale `running` record blocks reuse. Terminal records include the run ID, timestamps, elapsed time and exit code. On success, `workflow_outputs.tsv` lists relative paths, sizes and SHA-256 digests of regular files under the output root, excluding workflow control files and each assembled sample’s `filtered/` and `filtered_pe/` directories. Added files also invalidate reuse. Keep personal notes outside the output root.

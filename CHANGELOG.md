@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.11 — Reliable recovery and reproducible workflows
+
+- Require distinct R1 and R2 files for UCE extraction. Single-end gene inputs keep their existing behavior.
+- Verify completed outputs before reuse and refuse unsupported standalone resume requests. A workflow interrupted during extraction leaves a running record, which blocks reuse.
+- Protect original annotations by publishing manual SCO replays to a new directory. Check the candidate DNA, cached proteins, alignment files and annotation metadata against SHA-256 records from new annotations.
+- Report the workspace version in the CLI, run manifests and SBOM. Add Linux and Apple silicon distribution checks with a fixed UCE sequence baseline.
+
 ## v1.6.10 — ITS2 evidence and simpler profiling
 
 Released 2026-10-18.
