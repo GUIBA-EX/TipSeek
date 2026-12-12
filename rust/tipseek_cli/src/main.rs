@@ -2,10 +2,13 @@
 //!
 //! The public CLI is implemented in Rust and does not require a Python runtime.
 
+mod checkpoint;
 mod integrity;
 mod profile_spans;
 mod rescue_qc;
+mod resources;
 mod uce_recruit;
+mod uce_summary;
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +76,7 @@ const FLAG_OPTIONS: &[&str] = &[
     "--legacy-uce-filter",
     "--workflow-profile",
     "--resume",
+    "--uce-flank-stats",
     "--rad-denovo",
 ];
 const VALUE_OPTIONS: &[&str] = &[
@@ -81,6 +85,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "-o",
     "-p",
     "--log-format",
+    "--memory",
     "--assembly-mode",
     "-kf",
     "-s",
@@ -301,6 +306,14 @@ struct Options {
     uce_fallback_verify_kmer_size: String,
     uce_fallback_min_alignment_overlap: String,
     uce_fallback_min_alignment_identity: String,
+    memory: Option<u64>,
+    max_jobs: usize,
+    #[cfg(unix)]
+    output_lock: Option<Arc<fs::File>>,
+    checkpoint: Option<Arc<checkpoint::Plan>>,
+    metrics: resources::Metrics,
+    probes: uce_summary::Probes,
+    flank_stats: bool,
     uce_memory_limit_mib: u64,
     rescue: bool,
     stats_count_input_reads: bool,
@@ -582,7 +595,24 @@ fn parse(args: &[String]) -> Result<Options, String> {
     } else {
         "31"
     };
+    let memory = optional_value(args, &["--memory"])?
+        .map(|x| resources::budget(&x))
+        .transpose()?;
+    let flank_stats = flag(args, "--uce-flank-stats")?;
+    if (memory.is_some() || flank_stats)
+        && (assembly_mode != "uce" || legacy_uce_filter || commands != ["filter", "assemble"])
+    {
+        return Err("--memory and --uce-flank-stats require filter assemble --assembly-mode uce with the native filter".into());
+    }
     Ok(Options {
+        probes: uce_summary::Probes::default(),
+        memory,
+        flank_stats,
+        max_jobs: usize::MAX,
+        #[cfg(unix)]
+        output_lock: None,
+        checkpoint: None,
+        metrics: resources::Metrics::default(),
         raw: args.to_vec(),
         commands,
         reference: value(args, &["-r"], "")?,
@@ -788,9 +818,7 @@ fn components() -> Result<PathBuf, String> {
 
 fn run(binary_dir: &Path, name: &str, args: &[String]) -> Result<(), String> {
     let program = binary_dir.join(name);
-    let status = Command::new(&program)
-        .args(args)
-        .status()
+    let status = resources::status(Command::new(&program).args(args))
         .map_err(|e| format!("Unable to run {}: {e}", program.display()))?;
     if status.success() {
         Ok(())
@@ -2231,6 +2259,9 @@ fn run_profiled_action<F>(
 where
     F: FnOnce() -> Result<(), String>,
 {
+    if profile.is_none() {
+        return action();
+    }
     let input_bytes = profile_path_size(input);
     let started = Instant::now();
     let result = action();
@@ -2301,7 +2332,7 @@ fn execute_uce(
         )?;
         if opt.uce_recruit_mode == "auto" {
             let started = Instant::now();
-            let input_bytes = profile_path_size(&sample_dir.join("results"));
+            let input_bytes = profile.map_or(0, |_| profile_path_size(&sample_dir.join("results")));
             let result = execute_uce_fallback_probe_gate(opt, &sample_dir, assembler_threads);
             record_profile_stage(
                 profile,
@@ -2315,7 +2346,7 @@ fn execute_uce(
             result?;
         }
         if opt.rescue {
-            let rescue_input_bytes = profile_path_size(&sample_dir);
+            let rescue_input_bytes = profile.map_or(0, |_| profile_path_size(&sample_dir));
             let started = Instant::now();
             let result = execute_uce_rescue(opt, bins, sample, &sample_dir);
             record_profile_stage(
@@ -2392,6 +2423,7 @@ fn execute_uce_fallback_probe_gate(
     };
     let evaluation_started = Instant::now();
     let mut evaluated = uce_recruit::evaluate_contig_probe_support_parallel(
+        &opt.probes,
         Path::new(&opt.reference),
         &contigs,
         workers,
@@ -2718,7 +2750,7 @@ fn execute_uce_legacy(
             &args,
         )?;
         if opt.rescue {
-            let rescue_input_bytes = profile_path_size(&sample_dir);
+            let rescue_input_bytes = profile.map_or(0, |_| profile_path_size(&sample_dir));
             let started = Instant::now();
             let result = execute_uce_rescue(opt, bins, sample, &sample_dir);
             record_profile_stage(
@@ -6290,7 +6322,8 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
 }
 
 fn write_workflow_manifest(opt: &Options, samples: &[Sample]) -> Result<(), String> {
-    let output = Path::new(&opt.output);
+    let output = checkpoint::records(opt);
+    fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     let text = workflow_manifest_text(opt, samples)?;
     let path = output.join("workflow_manifest.tsv");
     let temporary = output.join("workflow_manifest.tsv.tmp");
@@ -6302,7 +6335,7 @@ fn resume_completed_workflow(opt: &Options, samples: &[Sample]) -> Result<bool, 
     if !opt.resume {
         return Ok(false);
     }
-    let output = Path::new(&opt.output);
+    let output = checkpoint::records(opt);
     let existing_manifest = fs::read_to_string(output.join("workflow_manifest.tsv"))
         .map_err(|_| "--resume requires an existing workflow_manifest.tsv".to_string())?;
     let expected = workflow_manifest_text(opt, samples)?;
@@ -6322,7 +6355,7 @@ fn resume_completed_workflow(opt: &Options, samples: &[Sample]) -> Result<bool, 
     if !status.lines().any(|line| line == "state\tsucceeded") {
         return Err("--resume refused: previous workflow did not complete successfully; rerun without --resume".into());
     }
-    integrity::verify(output, opt.commands.iter().any(|c| c == "assemble"))?;
+    integrity::verify(Path::new(&opt.output), &output)?;
     Ok(true)
 }
 
@@ -6382,7 +6415,7 @@ fn write_workflow_status(
     fs::rename(&temporary, path).map_err(|rename_error| rename_error.to_string())
 }
 
-fn execute_with_status(opt: Options) -> Result<(), String> {
+fn execute_with_status(mut opt: Options) -> Result<(), String> {
     let output = PathBuf::from(&opt.output);
     let commands = opt.commands.clone();
     let log_format = opt.log_format.clone();
@@ -6403,6 +6436,7 @@ fn execute_with_status(opt: Options) -> Result<(), String> {
     if resume && standalone {
         return Err("--resume is unsupported for this command; use its own stage controls".into());
     }
+    let mut paired = Vec::new();
     if opt.assembly_mode == "uce"
         && !standalone
         && !opt.samples.is_empty()
@@ -6412,6 +6446,7 @@ fn execute_with_status(opt: Options) -> Result<(), String> {
     {
         let samples = read_samples_with_directory_creation(&opt.samples, &output, false)?;
         integrity::validate_pairs(&samples)?;
+        paired = samples;
     }
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -6426,38 +6461,71 @@ fn execute_with_status(opt: Options) -> Result<(), String> {
     } else {
         None
     };
-    if !standalone && !resume {
-        let root = Path::new(&opt.output);
-        let temp = root.join("workflow_status.tsv.tmp");
-        fs::write(
-            &temp,
-            format!(
+    let mut records = checkpoint::records(&opt);
+    if standalone && output.join("workflow_manifest.tsv").is_file() {
+        records = output.join(".tipseek/workflows").join(commands.join("-"));
+        fs::create_dir_all(&records).map_err(|e| e.to_string())?;
+    }
+    let extraction =
+        checkpoint::enabled(&opt) && !paired.is_empty() && !output.as_os_str().is_empty();
+    if extraction {
+        validate_cleanup_options(&opt)?;
+        validate_parallelism(&opt)?;
+        let plan = checkpoint::Plan::prepare(&opt, &paired, started)?;
+        if plan.complete {
+            return Ok(());
+        }
+        opt.checkpoint = Some(Arc::new(plan));
+        #[cfg(unix)]
+        {
+            opt.output_lock = _lock.map(Arc::new);
+        }
+    }
+    let publish = !resume || extraction;
+    if !standalone && publish && !output.as_os_str().is_empty() {
+        fs::create_dir_all(&records).map_err(|e| e.to_string())?;
+        checkpoint::atomic(
+            &records.join("workflow_status.tsv"),
+            &format!(
                 "field\tvalue\nstate\trunning\nrun_id\t{started}-{}\nstart_unix_ms\t{started}\n",
                 std::process::id()
             ),
-        )
-        .and_then(|_| fs::rename(temp, root.join("workflow_status.tsv")))
-        .map_err(|e| e.to_string())?;
+        )?;
     }
-    let mut result = execute_native(opt);
-    if result.is_ok() && !resume && !standalone {
-        result = integrity::outputs(&output, commands.iter().any(|c| c == "assemble")).and_then(
-            |text| {
-                let temp = output.join("workflow_outputs.tsv.tmp");
-                fs::write(&temp, text)
-                    .and_then(|_| fs::rename(temp, output.join("workflow_outputs.tsv")))
-                    .map_err(|e| e.to_string())
-            },
-        );
+    let monitor = (extraction && opt.workflow_profile).then(resources::Monitor::start);
+    let plan = opt.checkpoint.clone();
+    let mut result = (|| {
+        if let Some(plan) = &plan {
+            plan.start(&opt, &paired, started)?;
+            opt.resume = false;
+            resources::configure(&mut opt, paired.len() - plan.reused.len());
+        }
+        execute_native(opt.clone())?;
+        if plan.is_some() {
+            uce_summary::report(&opt, &paired)?;
+        }
+        Ok(())
+    })();
+    if let Some(monitor) = monitor {
+        let report = monitor.finish(&opt, &paired, result.is_ok());
+        result = result.and(report);
+    }
+    if result.is_ok() && publish && !standalone {
+        let inventory = match plan {
+            Some(plan) => plan.inventory(&output, &opt),
+            None => integrity::outputs(&output, commands.iter().any(|c| c == "assemble")),
+        };
+        result = inventory
+            .and_then(|text| checkpoint::atomic(&records.join("workflow_outputs.tsv"), &text));
     }
     // Do not create a new directory merely to report an early validation
     // failure. Once a workflow has created its output root, the status file is
     // an atomic terminal record for users and batch schedulers.
-    if !resume && !output.as_os_str().is_empty() && output.is_dir() {
+    if publish && !output.as_os_str().is_empty() && records.is_dir() {
         if let Err(status_error) = write_workflow_status(
             started,
             timer.elapsed().as_millis(),
-            &output,
+            &records,
             &commands,
             &result,
         ) {
@@ -6813,6 +6881,16 @@ fn execute_uce_original_schedule(
         || !assemble_queue.is_empty()
         || running > 0
     {
+        // Recheck host and cgroup pressure between completions. Always
+        // permit one job so an idle queue cannot deadlock.
+        let job_limit = if opt.checkpoint.is_some() && opt.max_jobs > 1 {
+            effective_available_memory_mib().map_or(opt.max_jobs, |mib| {
+                let extra = mib.saturating_sub(512) / (opt.uce_memory_limit_mib + 512);
+                opt.max_jobs.min((running + extra as usize).max(1))
+            })
+        } else {
+            opt.max_jobs
+        };
         let minimum_next = if !filter_queue.is_empty() {
             filter_threads.min(assembler_threads)
         } else {
@@ -6832,6 +6910,12 @@ fn execute_uce_original_schedule(
             let dictionary = dictionary.clone();
             let profile = profile.clone();
             thread::spawn(move || {
+                #[cfg(unix)]
+                resources::inherit_lock(opt.output_lock.clone());
+                let started = Instant::now();
+                if opt.workflow_profile {
+                    resources::start_stage();
+                }
                 let mut stage_opt = (*opt).clone();
                 stage_opt.commands = vec![stage.into()];
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -6856,27 +6940,50 @@ fn execute_uce_original_schedule(
                     }
                 }))
                 .unwrap_or_else(|_| Err("UCE workflow worker panicked".into()));
+                if opt.workflow_profile {
+                    opt.metrics.finish_stage(&sample.name, started);
+                }
+                let result = result.and_then(|_| {
+                    if let Some(plan) = &opt.checkpoint {
+                        if stage == "assemble" {
+                            plan.finish_sample(Path::new(&opt.output), &sample)?;
+                        }
+                    }
+                    Ok(())
+                });
                 let _ = sender.send((sample, stage, threads, result));
             });
         };
 
         // Upstream gives ready refilter jobs first choice, then assembly, then
         // recruitment.  Fused UCE filtering advances directly to assembly.
-        while !stop_launching && !refilter_queue.is_empty() && available >= filter_threads {
+        while !stop_launching
+            && running < job_limit
+            && !refilter_queue.is_empty()
+            && available >= filter_threads
+        {
             let sample = refilter_queue.pop().expect("queue was checked");
             let threads = task_threads(available);
             available -= threads;
             launch(sample, "refilter", threads);
             running += 1;
         }
-        while !stop_launching && !assemble_queue.is_empty() && available >= assembler_threads {
+        while !stop_launching
+            && running < job_limit
+            && !assemble_queue.is_empty()
+            && available >= assembler_threads
+        {
             let sample = assemble_queue.pop().expect("queue was checked");
             let threads = task_threads(available);
             available -= threads;
             launch(sample, "assemble", threads);
             running += 1;
         }
-        while !stop_launching && !filter_queue.is_empty() && available >= filter_threads {
+        while !stop_launching
+            && running < job_limit
+            && !filter_queue.is_empty()
+            && available >= filter_threads
+        {
             let sample = filter_queue.pop().expect("queue was checked");
             available -= filter_threads;
             launch(sample, "filter", filter_threads);
@@ -7004,8 +7111,21 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
         }
     }
     fs::create_dir_all(&opt.output).map_err(|e| e.to_string())?;
-    let samples = read_samples(&opt.samples, Path::new(&opt.output))?;
-    write_workflow_manifest(&opt, &samples)?;
+    let samples = if let Some(plan) = &opt.checkpoint {
+        // Dispatch the exact rows verified under the lock, even if the caller
+        // edits the table concurrently.
+        let rows = plan.samples.clone();
+        for sample in &rows {
+            fs::create_dir_all(Path::new(&opt.output).join(&sample.name))
+                .map_err(|e| e.to_string())?;
+        }
+        rows
+    } else {
+        read_samples(&opt.samples, Path::new(&opt.output))?
+    };
+    if opt.checkpoint.is_none() {
+        write_workflow_manifest(&opt, &samples)?;
+    }
     if opt.commands == ["stats"] {
         return execute_stats(&opt, &bins, &samples);
     }
@@ -7026,7 +7146,7 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
         .map(|sample| sample.name.clone())
         .collect::<Vec<_>>();
     let is_uce = opt.assembly_mode == "uce";
-    if is_uce {
+    if is_uce && opt.checkpoint.is_none() {
         let filter_threads = if opt.workers < 4 { 1 } else { 2 };
         let concurrent_samples = samples.len().min((opt.workers / filter_threads).max(1));
         opt.uce_memory_limit_mib = resolve_uce_memory_limit_mib(concurrent_samples);
@@ -7105,13 +7225,23 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
         };
     }
     if is_uce {
+        let pending = samples
+            .iter()
+            .filter(|s| {
+                shared
+                    .checkpoint
+                    .as_ref()
+                    .is_none_or(|p| !p.reused.contains(&s.name))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         failures
             .lock()
             .expect("failure list poisoned")
             .extend(execute_uce_original_schedule(
                 Arc::clone(&shared),
                 bins.clone(),
-                &samples,
+                &pending,
                 dictionary.clone(),
                 profiler.clone(),
             ));
@@ -7304,7 +7434,11 @@ overrides matching families with .faa files. UCE mode uses its independent workf
 Parallelism:\n  \
 -p INT|auto  Shared CPU budget. The default is auto, which counts physical\n               \
 cores allowed by affinity/cpuset and caps them by cgroup or scheduler limits.\n               \
-Use an integer to override automatic detection.\n\n\
+Use an integer to override automatic detection.\n  \
+--memory 6G  UCE filter assemble scheduling budget (MiB/GiB, not a hard RSS limit).\n  \
+--resume  Verify completed samples and retry pending UCE filter assemble jobs.\n  \
+--uce-flank-stats  Report reference-oriented flanks for UCE filter assemble.\n  \
+--workflow-profile  Record stage times and UCE resource usage.\n\n\
 UCE recruitment:\n  \
 --uce-recruit-mode fast|auto\n               \
 Use the default automatic two-pass recruitment, or select fast to keep only\n               \
@@ -7355,9 +7489,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        println!("TipSeek {} | --version [--verbose] | --workflow-profile | --resume (verify completed output) | --cleanup-intermediates --cleanup-dry-run",env!("CARGO_PKG_VERSION"));
+        println!("TipSeek {} | --version [--verbose] | --workflow-profile | --resume (verify/retry UCE samples) | --memory 6G | --uce-flank-stats | --cleanup-intermediates --cleanup-dry-run",env!("CARGO_PKG_VERSION"));
         match args.first().map(String::as_str) {
-            Some("filter")=>println!("filter: -kf INT -s INT --assembly-mode gene|exon|uce. UCE requires independent R1 and R2 files."),
+            Some("filter")=>println!("filter: -kf INT -s INT --assembly-mode gene|exon|uce. UCE requires independent R1 and R2 files. Native UCE filter assemble supports --resume, --memory 6G, --workflow-profile and --uce-flank-stats."),
             Some("assemble")=>println!("assemble: -ka INT --assembly-mode gene|exon|uce --uce-rescue-rounds 1|2"),
             Some("population")=>println!("population: --engine pseudoref|panref|panrefv2 --population-start-at STAGE"),
             Some("mito")=>println!("mito: -r REFERENCE.gb -f SAMPLES -o OUTPUT --max-reads INT"),
@@ -8150,7 +8284,7 @@ mod tests {
             let path = components.join(component);
             fs::write(
                 &path,
-                "#!/bin/sh\nprintf '%s\\t%s\\n' \"$(basename \"$0\")\" \"$*\" >> \"$GM2_CAPTURE\"\nif [ -n \"$GM2_FAIL_MATCH\" ]; then case \"$*\" in *\"$GM2_FAIL_MATCH\"*) exit 7;; esac; fi\nsleep 0.01\n",
+                "#!/bin/sh\nprintf '%s\\t%s\\n' \"$(basename \"$0\")\" \"$*\" >> \"$GM2_CAPTURE\"\nif [ -n \"$GM2_FAIL_MATCH\" ]; then case \"$*\" in *\"$GM2_FAIL_MATCH\"*) exit 7;; esac; fi\nif [ \"$(basename \"$0\")\" = main_assembler-rust ]; then while [ \"$1\" != -o ]; do shift; done; printf 'locus,accepted\\n' > \"$2/uce_assembly_summary.csv\"; fi\nsleep 0.01\n",
             )
             .unwrap();
             let mut permissions = fs::metadata(&path).unwrap().permissions();

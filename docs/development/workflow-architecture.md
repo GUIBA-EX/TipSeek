@@ -123,7 +123,7 @@ workflow_manifest.tsv: field, value
 workflow_status.tsv: schema_version, state, error_kind, commands, error
 ```
 
-当前 `--resume` 只复用整个已成功流程：重新计算的 manifest 必须逐字节一致，且既有 status 必须为 `succeeded`；否则拒绝复用。它不是任意阶段 checkpoint，也不会只因目标目录存在而跳过。阶段级 typed manifest 仍属于后续设计目标。
+为每项分析使用独立目录。原生 UCE 的 `filter assemble` 支持样本级 `--resume`。保持原命令和样本表路径不变，在末尾追加样本行，或在中断后重新执行原命令并加上 `--resume`。程序核对软件、参数、参考、原样本的行号和名称、reads 规范路径、大小、修改时间及已登记结果。不得删行或重排。已完成样本的结果损坏时拒绝复用，请另建目录运行。其他支持通用复用的流程仍要求整次成功。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请用 `--population-start-at`。
 
 缓存只用于纯函数阶段：MainFilter 字典、mito bait/reference、assembler reference cache。键必须包含内容 SHA-256、关键参数、组件版本和格式版本。样本 reads 过滤结果不跨样本复用。缓存写入使用临时目录后原子改名；失败或中断留下的条目永不视为命中。
 
@@ -159,4 +159,10 @@ sum(stage.memory_mib) <= --memory-limit-mib（若设置）
 
 ## 运行记录与结果验证
 
-使用通用运行清单的流程会先写入 `running`，结束时写入 `succeeded` 或 `failed`。强制中止后遗留的 `running` 会阻止复用。终态记录包含运行 ID、起止时间、耗时和退出码。成功后 `workflow_outputs.tsv` 记录输出目录内普通文件的相对路径、字节数和 SHA-256，排除运行控制文件以及完成组装后样本目录中的 `filtered/` 和 `filtered_pe/`。新增文件也会触发重新核对，请将个人笔记保存在其他位置。
+`workflow_status.tsv` 记录运行状态和时间。原生 UCE `filter assemble` 在每个样本完成后将带校验值的文件清单原子写入 `.tipseek/uce/<generation>/`。保留此目录。根目录的 `workflow_outputs.tsv` 核对样本清单及批次报告。已清理的 filtered 和 filtered_pe 目录、后来添加的普通笔记不影响复用。新增未登记的 results/*.fasta 或已登记结果被改动时拒绝复用。遇到中断或失败，续跑会将未完成的样本移入该批次的 `partial-*` 目录，从过滤开始重算这些样本，并更新全批次汇总。旧版没有样本清单，需在新目录运行。独立运行 stats、consensus、trim、combine 或 tree 的运行记录位于 `.tipseek/workflows/<commands>/`。追加样本后请重新运行需要的下游命令。
+
+原生 UCE `filter assemble` 输出 `sample_summary.tsv`。回收率为接纳位点数除以参考靶标文件数。拒绝数统计有拒绝原因或低质量标记的未接纳位点，near_tie_loci 只统计明确记录的跨靶标近似平分。rescue_net_bp 汇总救援报告中可用的长度差。
+
+加 `--uce-flank-stats` 可生成 `uce_flanks.tsv`。以每个位点选中的探针为基准，记录其在索引中的正反链配对序号。仅当比对覆盖整条探针且一致性至少为 80% 时，才按参考方向统计两侧未对齐的样本碱基，否则为 NA。多探针靶标的统计不代表整个探针集合的外边界。≥100 和 ≥250 bp 的单位是单侧，每个位点最多计两次。bilateral_loci 统计两端均有侧翼的位点。
+
+加 `--workflow-profile` 后，`resource_usage.tsv` 报告本次各样本的累计阶段耗时、子进程 CPU 时间、最高子进程 RSS 和清理后目录字节数。复用样本的时间和内存为 NA。`run_summary.json` 报告执行阶段（不含启动核验及最终报告发布）的耗时、CPU 时间和平均使用核数。max_process_rss_kib 取系统报告的主进程和子进程峰值中的最大值。sampled_tree_peak_rss_kib 是每 200 ms 抽样的进程树 RSS 之和的最大值，可能漏掉短暂峰值或重复计算共享页。两项分别报告，不能互换。

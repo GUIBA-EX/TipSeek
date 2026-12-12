@@ -379,7 +379,7 @@ fn reference_name(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("invalid reference name: {}", path.display()))
 }
 
-fn reference_paths(reference: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn reference_paths(reference: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     if reference.is_dir() {
         for entry in fs::read_dir(reference).map_err(|e| e.to_string())? {

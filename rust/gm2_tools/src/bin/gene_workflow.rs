@@ -3905,9 +3905,14 @@ mod tests {
         assert_eq!(fs::read_to_string(marker).unwrap(), "protected");
         fs::remove_dir_all(root).unwrap();
     }
+    // Forking while another fixture writes its shell executable can briefly
+    // retain a writable descriptor in the child (ETXTBSY on Linux).
+    static FIXTURE_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn annotation_writes_structured_coordinate_preserving_outputs() {
         use std::os::unix::fs::PermissionsExt;
+        let _fixture = FIXTURE_PROCESS.lock().unwrap();
 
         let root = temporary_test_directory("annotation_integration");
         let input = root.join("gene");
@@ -4109,6 +4114,7 @@ mod tests {
     #[test]
     fn annotation_derives_proteins_from_nucleotide_references_by_default() {
         use std::os::unix::fs::PermissionsExt;
+        let _fixture = FIXTURE_PROCESS.lock().unwrap();
 
         let root = temporary_test_directory("annotation_derived_reference");
         let input = root.join("gene");
@@ -4166,6 +4172,7 @@ mod tests {
     #[test]
     fn annotation_validates_a_unique_n_padded_fragment_join() {
         use std::os::unix::fs::PermissionsExt;
+        let _fixture = FIXTURE_PROCESS.lock().unwrap();
 
         let root = temporary_test_directory("padded_fragment_join");
         let input = root.join("gene");

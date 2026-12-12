@@ -6,7 +6,7 @@ This document describes the main TipSeek output paths. Workflow-specific audit c
 
 ## Run-level provenance
 
-**workflow_manifest.tsv** records schema/tool version, commands, assembly mode, CPU selection, reference and sample-table SHA-256 values, raw arguments, and input-read identities. **workflow_status.tsv** is atomically written with `succeeded` or `failed` plus the error category. `--resume` requires an exact manifest match and a prior successful status.
+**workflow_manifest.tsv** records schema/tool version, commands, assembly mode, CPU selection, reference and sample-table SHA-256 values, raw arguments, and input-read identities.
 
 **workflow_profile.tsv** appears only with `--workflow-profile` and records timing and I/O without changing analysis. **cleanup_manifest.tsv** records eligible and completed cleanup actions; use `--cleanup-dry-run` to inspect the plan first.
 
@@ -172,4 +172,10 @@ The `stats` subcommand writes HybPiper-style UCE recovery summaries from an exis
 
 ## Run records and output verification
 
-Workflows using the shared manifest record `running` before execution and `succeeded` or `failed` on exit. A stale `running` record blocks reuse. Terminal records include the run ID, timestamps, elapsed time and exit code. On success, `workflow_outputs.tsv` lists relative paths, sizes and SHA-256 digests of regular files under the output root, excluding workflow control files and each assembled sample’s `filtered/` and `filtered_pe/` directories. Added files also invalidate reuse. Keep personal notes outside the output root.
+`workflow_status.tsv` records state and timing. Native UCE `filter assemble` publishes a checksummed file list for each finished sample in `.tipseek/uce/<generation>/`. Keep this directory. The root `workflow_outputs.tsv` covers these receipts and batch reports. Cleaned filtered and filtered_pe directories and newly added notes do not invalidate reuse. Unregistered results/*.fasta files or changes to tracked results block reuse. After interruption or failure, resume moves unfinished sample data under `partial-*` within the generation, reruns those samples from filtering and rebuilds batch summaries. Start in a fresh directory for older versions without receipts. Separate stats, consensus, trim, combine and tree runs keep records under `.tipseek/workflows/<commands>/`. Rerun any required downstream commands after appending samples.
+
+Native UCE `filter assemble` produces `sample_summary.tsv`. Recovery divides accepted loci by reference target files. Rejected loci have an explicit rejection reason or low-quality flag. near_tie_loci counts only recorded cross-target near ties. rescue_net_bp sums available length deltas in the rescue report.
+
+`--uce-flank-stats` adds `uce_flanks.tsv`. The panel record is the one-based oriented-pair index of the selected probe. Reference-oriented overhangs are measured only for full probe spans with at least 80% identity. Other values are NA. For tiled targets these coordinates describe the selected probe, not the outer limits of all probes. Counts at ≥100 and ≥250 bp are individual sides, up to two per locus. bilateral_loci counts loci with positive lengths on both sides.
+
+With `--workflow-profile`, `resource_usage.tsv` reports cumulative active stage time, child CPU time, maximum child RSS and directory bytes after cleanup per sample. Time and RSS are NA for reused samples. `run_summary.json` covers execution excluding preflight verification and final report publication. It includes wall time, CPU time and average core usage. max_process_rss_kib is the largest OS-reported peak for the dispatcher or its children. sampled_tree_peak_rss_kib is the largest summed process-tree RSS sampled every 200 ms. Sampling can miss brief peaks and count shared pages more than once. Interpret these measures separately.

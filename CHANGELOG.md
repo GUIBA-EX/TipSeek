@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.6.12 — Resumable UCE extraction and resource reporting
+
+- Resume native UCE `filter assemble` at sample boundaries after a failure, interruption or sample-table append. Verify completed samples and preserve partial data before retrying.
+- Store downstream run records separately. Permit new notes while protecting registered results and checking for unexpected UCE FASTA files.
+- Schedule jobs with optional `--memory 6G`, share the fallback probe index and skip unnecessary directory scans when profiling is off.
+- Add sample recovery summaries, optional `--uce-flank-stats`, and separate process peak and sampled tree RSS measurements with `--workflow-profile`.
+- Run `python3 scripts/check_distribution.py` after building. Compare synthetic runtime and output bytes with `python3 scripts/benchmark_uce_workflow.py /path/to/previous/tipseek`.
+
 ## v1.6.11 — Reliable recovery and reproducible workflows
 
 - Require distinct R1 and R2 files for UCE extraction. Single-end gene inputs keep their existing behavior.

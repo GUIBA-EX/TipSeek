@@ -14,7 +14,7 @@
 
 TipSeek 是面向短读长测序数据的 Rust 原生工具包。它通过统一入口完成参考引导的 reads 招募、目标序列组装、证据汇总和 cohort 分析，适用于 genome skimming、target capture、核基因家族、UCE、动物线粒体、RAD 补充及无参考 repeatome。发布版运行时不依赖 Python。
 
-当前源码版本为 **v1.6.11**。本版改进 UCE 双端检查、结果复用和 SCO 缓存验证。运行 `cli/tipseek --version --verbose` 查看构建信息。
+**v1.6.12** 支持 UCE 按样本续跑、内存预算以及可选的侧翼和资源统计。运行 `cli/tipseek --version --verbose` 查看构建信息。
 
 ## 相比 GeneMiner2
 
@@ -106,7 +106,7 @@ UCE 结果应首先检查：
 ## 可复现运行
 
 - `workflow_manifest.tsv` 记录命令、版本、关键参数、参考与样本表 SHA-256，以及输入 reads 元数据。
-- 在独立目录中运行每项分析。通用 `--resume` 只复用已成功完成的整次运行，核对版本、组件、参数、参考、样本表、reads 路径与元数据，以及结果清单。旧输出缺少校验信息、运行中断或结果变化时，请在新目录重新运行。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请使用 `--population-start-at`。
+- 为每项分析使用独立目录。原生 UCE 的 `filter assemble` 支持样本级 `--resume`。保持原命令和样本表路径不变，在末尾追加样本行，或在中断后重新执行原命令并加上 `--resume`。程序核对软件、参数、参考、原样本的行号和名称、reads 规范路径、大小、修改时间及已登记结果。不得删行或重排。已完成样本的结果损坏时拒绝复用，请另建目录运行。其他支持通用复用的流程仍要求整次成功。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请用 `--population-start-at`。
 - `--workflow-profile` 仅记录时间与 I/O，不改变分析；`--cleanup-dry-run` 可在删除可再生中间文件前生成审核清单。
 
 ## 文档

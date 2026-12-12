@@ -14,7 +14,7 @@
 
 TipSeek is a Rust-native toolkit for short-read recovery and analysis. Through one entry point, it performs reference-guided read recruitment, target assembly, evidence reporting, and cohort analysis for genome skimming, target capture, nuclear gene families, UCEs, animal mitochondria, RAD augmentation, and reference-free repeatomes. Release builds require no Python runtime.
 
-This source tree is **v1.6.11**. It adds UCE mate checks, output verification and SCO cache validation. Run `cli/tipseek --version --verbose` for build details.
+**v1.6.12** adds sample-level UCE restart, memory-aware scheduling and optional flank and resource reports. Run `cli/tipseek --version --verbose` for build details.
 
 ## Beyond GeneMiner2
 
@@ -106,7 +106,7 @@ Inspect these UCE outputs first:
 ## Reproducible runs
 
 - `workflow_manifest.tsv` records the command, version, key options, reference and manifest SHA-256 values, and input-read metadata.
-- Use a dedicated directory for each analysis. Generic `--resume` verifies a completed run against its version, components, options, references, sample table, read paths and metadata, and output inventory. Rerun in a fresh directory after an interruption, a failed check or a legacy run without checksums. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree commands reject generic resume. Use `--population-start-at` for population analysis.
+- Use a dedicated directory per analysis. Native UCE `filter assemble` supports per-sample `--resume`. Keep the original command and table path. After interruption or appending rows, repeat the command with `--resume`. TipSeek checks software, options, references, original row numbers and sample names, canonical read paths, sizes and modification times, and registered outputs. Do not remove or reorder rows. If completed results fail verification, use a fresh directory. Other supported workflows still require a successful whole run. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree reject generic resume. Use `--population-start-at` for population analysis.
 - `--workflow-profile` records timing and I/O without changing the analysis. `--cleanup-dry-run` previews removable intermediate files before cleanup.
 
 ## Documentation

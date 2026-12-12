@@ -74,7 +74,14 @@ Sample_C	/data/reads/Sample_C_R1.fq.gz	/data/reads/Sample_C_R2.fq.gz
 
 建议使用绝对路径。样本名应保持唯一；`population` 可在 R2 后追加可选的 `population` 与 `batch` 列，单端样本若填写元数据则应保留空 R2 列；population 会另行生成内部样本名和 VCF 样本名的对应表。
 
-在独立目录中运行每项分析。通用 `--resume` 只复用已成功完成的整次运行，核对版本、组件、参数、参考、样本表、reads 路径与元数据，以及结果清单。旧输出缺少校验信息、运行中断或结果变化时，请在新目录重新运行。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请使用 `--population-start-at`。
+为每项分析使用独立目录。原生 UCE 的 `filter assemble` 支持样本级 `--resume`。保持原命令和样本表路径不变，在末尾追加样本行，或在中断后重新执行原命令并加上 `--resume`。程序核对软件、参数、参考、原样本的行号和名称、reads 规范路径、大小、修改时间及已登记结果。不得删行或重排。已完成样本的结果损坏时拒绝复用，请另建目录运行。其他支持通用复用的流程仍要求整次成功。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请用 `--population-start-at`。
+
+```bash
+cli/tipseek filter assemble -f samples.tsv -r references -o output -p auto \
+  --assembly-mode uce --memory 6G --workflow-profile --uce-flank-stats
+```
+
+`--memory` 和 `--uce-flank-stats` 限原生 UCE `filter assemble`。内存预算接受整数 M、MiB、G 或 GiB，最低 256 MiB，默认自动检测。程序按可用内存和用户预算中较小者安排任务，每 GiB 允许一个并发任务，每 512 MiB 一个 CPU 单位，至少保留一个任务和一个 CPU 单位。过滤缓冲区合计最多使用预算的一半，单个上限 4096 MiB。调度器在任务完成时重新检查可用内存。索引、组装图和其他开销可能使总 RSS 超过预算。
 
 `cli/tipseek --version [--verbose]` · `cli/tipseek filter --help` · `cli/tipseek assemble --help`
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "cli" / "tipseek"
@@ -14,14 +15,131 @@ CLI = ROOT / "cli" / "tipseek"
 EXPECTED = "4a94e113a6f46c22c04fe6b4d25bc55440395ff011d149c2f5d6cd5fbb8a7d3d"
 
 
-def run(*args, fail=False):
-    proc = subprocess.run([CLI, *args], capture_output=True, text=True)
+def run(*args, fail=False, env=None):
+    proc = subprocess.run([CLI, *args], capture_output=True, text=True, env=env)
     if proc.returncode != int(fail):
         raise AssertionError((args, proc.returncode, proc.stderr))
     return proc.stderr if fail else proc.stdout
 
 
-def check_inputs(root):
+def check_restart(root, base_args, original):
+    table = root / "sample table.tsv"
+    row = table.read_text()
+    dest = root / "restart"
+    args = base_args.copy()
+    args[args.index(root / "results")] = dest
+    args += ["--memory", "512M", "--workflow-profile", "--uce-flank-stats",
+             "--cleanup-intermediates"]
+    table.write_text(row + row.replace("sample\t", "second\t"))
+    # Fault injection leaves the same executable identity before and after retry.
+    components = root / "components"
+    components.mkdir()
+    for executable in (CLI.parent / "bin").iterdir():
+        if executable.name != "uce_filter":
+            (components / executable.name).symlink_to(executable)
+    wrapper = components / "uce_filter"
+    wrapper.write_text("""#!/bin/sh
+case "$*" in
+    *2_Second*)
+        if [ -n "$FAIL_SECOND" ]; then exit 7; fi
+        if [ -n "$BLOCK" ]; then
+            touch "$BLOCK"
+            i=0
+            while [ ! -f "$GATE" ] && [ "$i" -lt 150 ]; do
+                sleep 0.1
+                i=$((i+1))
+            done
+            rm -f "$BLOCK"
+            exit 7
+        fi
+        ;;
+esac
+exec "$REAL_FILTER" "$@"
+""")
+    wrapper.chmod(0o755)
+    env = dict(os.environ, GM2_COMPONENT_DIR=str(components),
+               REAL_FILTER=str(CLI.parent / "bin/uce_filter"))
+    assert "2_Second" in run(*args, fail=True, env=dict(env, FAIL_SECOND="1"))
+    fasta = dest / "1_Sample/results/test.fasta"
+    timestamp = fasta.stat().st_mtime_ns
+    assert fasta.read_bytes() == original
+    assert "state\tfailed" in (dest / "workflow_status.tsv").read_text()
+    partial = dest / "2_Second/partial"
+    partial.write_text("incomplete")
+    run(*args, "--resume", env=env)
+    assert not partial.exists()
+    assert list(dest.glob(".tipseek/uce/*/partial-*/2_Second/2_Second/partial"))
+    assert not (dest / "1_Sample/filtered").exists()
+    assert fasta.stat().st_mtime_ns == timestamp
+    assert (dest / "2_Second/results/test.fasta").read_bytes() == original
+    report = json.loads((dest / "run_summary.json").read_text())
+    assert report["reused"] == 1 and report["success"]
+    assert report["workers"] == report["max_jobs"] == 1
+    assert 0 < report["filter_bank_mib"] <= 256
+    assert report["max_process_rss_kib"] > 0 and report["cpu_us"] > 0
+    assert "1_Sample\treused" in (dest / "resource_usage.tsv").read_text()
+    assert "1_Sample\ttest\t1\t171\t161" in (dest / "uce_flanks.tsv").read_text()
+    assert "\t171\t161\t2\t0\t1\n" in (dest / "sample_summary.tsv").read_text()
+    # Kill the dispatcher while its second filter is alive. The child must
+    # retain the lock until it stops writing, even though its parent is gone.
+    interrupted = args.copy()
+    crashed = root / "killed"
+    interrupted[interrupted.index(dest)] = crashed
+    marker = root / "worker-started"
+    gate = root / "worker-may-exit"
+    with subprocess.Popen([CLI, *interrupted], env=dict(env, BLOCK=str(marker), GATE=str(gate)),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        try:
+            for _ in range(500):
+                if marker.exists() or proc.poll() is not None:
+                    break
+                time.sleep(0.02)
+            assert marker.exists()
+            proc.kill()
+            proc.wait()
+            assert "cannot lock" in run(*interrupted, "--resume", fail=True, env=env)
+        finally:
+            gate.touch()
+            if proc.poll() is None:
+                proc.kill()
+    for _ in range(500):
+        if not marker.exists():
+            break
+        time.sleep(0.02)
+    assert not marker.exists()
+    fd = os.open(crashed, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    finally:
+        os.close(fd)
+    run(*interrupted, "--resume", env=env)
+    assert json.loads((crashed / "run_summary.json").read_text())["reused"] == 1
+    assert (crashed / "sample_summary.tsv").read_bytes() == (dest / "sample_summary.tsv").read_bytes()
+    # A real, parseable running record after interruption is retryable.
+    state = dest / "workflow_status.tsv"
+    state.write_text(state.read_text().replace("state\tsucceeded", "state\trunning"))
+    next(dest.glob(".tipseek/uce/*/2_Second.tsv")).unlink()
+    run(*args, "--resume", env=env)
+    assert fasta.stat().st_mtime_ns == timestamp
+    table.write_text(table.read_text() + row.replace("sample\t", "third\t"))
+    run(*args, "--resume", env=env)
+    assert json.loads((dest / "run_summary.json").read_text())["reused"] == 2
+    assert (dest / "3_Third/results/test.fasta").read_bytes() == original
+    assert len((dest / "sample_summary.tsv").read_text().splitlines()) == 4
+    assert fasta.stat().st_mtime_ns == timestamp
+    full = args.copy()
+    full[full.index(dest)] = root / "uninterrupted"
+    run(*full, env=env)
+    for path in ("sample_summary.tsv", "uce_flanks.tsv", "2_Second/uce_rescue_rounds.csv",
+                 "1_Sample/results/test.fasta", "3_Third/uce_assembly_summary.csv"):
+        assert (dest / path).read_bytes() == (root / "uninterrupted" / path).read_bytes()
+    table.write_text(row)
+    run(*args, "--resume", fail=True, env=env)
+    for budget in ("0G", "123", "2.5G", "1T"):
+        run(*base_args, "--memory", budget, fail=True)
+
+
+def fixture(root):
     rng = random.Random(13)
     seq = "".join(rng.choices("ACGT", k=680))
     refs = root / "references"
@@ -35,6 +153,11 @@ def check_inputs(root):
             right = seq[start+165:start+290][::-1].translate(str.maketrans("ACGT", "TGCA"))
             for j, (file, read) in enumerate([(first, left), (second, right)], 1):
                 file.write(f"@test{i}/{j}\n{read}\n+\n{'I' * len(read)}\n")
+    return refs, r1, r2
+
+
+def check_inputs(root):
+    refs, r1, r2 = fixture(root)
     link = root / "link"
     link.symlink_to(r1)
     hard = root / "hard"
@@ -65,6 +188,14 @@ def check_inputs(root):
     temporary.write_text("intermediate")
     run(*args, "--resume")
     temporary.unlink()
+    (dest / "notes.txt").write_text("notes")
+    (dest / "1_Sample/notes.txt").write_text("notes")
+    manifest = (dest / "workflow_manifest.tsv").read_bytes()
+    run(*args, "--resume")
+    run("stats", *args[2:], "--stats-no-heatmap")
+    assert (dest / "workflow_manifest.tsv").read_bytes() == manifest
+    assert (dest / ".tipseek/workflows/stats/workflow_status.tsv").is_file()
+    run(*args, "--resume")
     for content in [b"", b"X" + original[1:], None]:
         if content is None:
             fasta.unlink()
@@ -86,10 +217,27 @@ def check_inputs(root):
     assert f"tool_version\t{run('--version').split()[1]}" in (dest / "workflow_manifest.tsv").read_text()
     for command in ("mito","population","profiling","te","rad","rad-probe","rad-validate"):
         assert "unsupported" in run(command,"--resume","-o",root / "unused",fail=True)
-    state = dest / "workflow_status.tsv"
+    extra = fasta.with_name("unknown.fasta")
+    extra.write_bytes(original)
+    assert "unregistered" in run(*args, "--resume", fail=True)
+    extra.unlink()
+    check_restart(root, args, original)
+    # No accepted targets is a valid completed extraction.
+    zero = root / "zero"
+    for reads in (r1, r2):
+        lines = reads.read_text().splitlines()
+        lines[1::4] = ["A" * 125] * 240
+        reads.write_text("\n".join(lines) + "\n")
+    assert "identities changed" in run(*args, "--resume", fail=True)
+    empty = args.copy()
+    empty[empty.index(dest)] = zero
+    run(*empty)
+    run(*empty, "--resume")
+    assert "1_Sample\t1\t0\t0.0000\tNA" in (zero / "sample_summary.tsv").read_text()
+    state = zero / "workflow_status.tsv"
     for flag in ["running", "failed", "interrupted"]:
         state.write_text(f"state\t{flag}\n")
-        run(*args, "--resume", fail=True)
+        run(*empty, "--resume", fail=True)
 
 
 def main():

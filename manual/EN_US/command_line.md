@@ -74,7 +74,14 @@ Sample_C	/data/reads/Sample_C_R1.fq.gz	/data/reads/Sample_C_R2.fq.gz
 
 Absolute paths are recommended. Sample names must be unique. For `population`, optional `population` and `batch` fields may follow R2; leave the R2 field empty for single-end samples with metadata. Population analysis writes a manifest linking the original names to internal directory and VCF sample IDs.
 
-Use a dedicated directory for each analysis. Generic `--resume` verifies a completed run against its version, components, options, references, sample table, read paths and metadata, and output inventory. Rerun in a fresh directory after an interruption, a failed check or a legacy run without checksums. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree commands reject generic resume. Use `--population-start-at` for population analysis.
+Use a dedicated directory per analysis. Native UCE `filter assemble` supports per-sample `--resume`. Keep the original command and table path. After interruption or appending rows, repeat the command with `--resume`. TipSeek checks software, options, references, original row numbers and sample names, canonical read paths, sizes and modification times, and registered outputs. Do not remove or reorder rows. If completed results fail verification, use a fresh directory. Other supported workflows still require a successful whole run. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree reject generic resume. Use `--population-start-at` for population analysis.
+
+```bash
+cli/tipseek filter assemble -f samples.tsv -r references -o output -p auto \
+  --assembly-mode uce --memory 6G --workflow-profile --uce-flank-stats
+```
+
+`--memory` and `--uce-flank-stats` apply to native UCE `filter assemble` only. Supply an integer with M, MiB, G or GiB, minimum 256 MiB. Detection is automatic by default. The smaller of available and requested memory allows one job per GiB and one CPU unit per 512 MiB, with a minimum of one of each. Filter banks share at most half the budget, capped at 4096 MiB each. The scheduler rechecks availability between jobs. Indexes, assembly graphs and other allocations can push total RSS above the scheduling budget.
 
 `cli/tipseek --version [--verbose]` · `cli/tipseek filter --help` · `cli/tipseek assemble --help`
 

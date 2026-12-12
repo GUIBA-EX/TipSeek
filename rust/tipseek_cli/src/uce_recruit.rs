@@ -93,6 +93,7 @@ fn alignment_metrics(index: &UceIndex, sequence: &[u8], locus: u32) -> Option<(i
 }
 
 pub(crate) fn evaluate_contig_probe_support_parallel(
+    probes: &super::uce_summary::Probes,
     references: &Path,
     contigs: &BTreeMap<String, String>,
     workers: usize,
@@ -100,7 +101,7 @@ pub(crate) fn evaluate_contig_probe_support_parallel(
     if contigs.is_empty() {
         return Ok(Vec::new());
     }
-    let index = UceIndex::build_split_with_verify_k(references, references, 11, 11)?;
+    let index = probes.get(references)?;
     let locus_ids = index
         .loci
         .iter()
@@ -117,7 +118,7 @@ pub(crate) fn evaluate_contig_probe_support_parallel(
     }
     let worker_count = workers.max(1).min(contigs.len());
     if worker_count == 1 {
-        return Ok(evaluate_contig_probe_chunk(&index, &locus_ids, &contigs));
+        return Ok(evaluate_contig_probe_chunk(index, &locus_ids, &contigs));
     }
     let next_contig = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -135,7 +136,7 @@ pub(crate) fn evaluate_contig_probe_support_parallel(
                     rows.push((
                         row_index,
                         evaluate_contig_probe_row(
-                            &index,
+                            index,
                             &locus_ids,
                             locus,
                             sequence,
@@ -925,10 +926,15 @@ mod tests {
                 ),
             ),
         ]);
-        let evidence = evaluate_contig_probe_support_parallel(&references, &contigs, 1).unwrap();
-        let parallel = evaluate_contig_probe_support_parallel(&references, &contigs, 3).unwrap();
+        let evidence =
+            evaluate_contig_probe_support_parallel(&Default::default(), &references, &contigs, 1)
+                .unwrap();
+        let parallel =
+            evaluate_contig_probe_support_parallel(&Default::default(), &references, &contigs, 3)
+                .unwrap();
         let overprovisioned =
-            evaluate_contig_probe_support_parallel(&references, &contigs, 64).unwrap();
+            evaluate_contig_probe_support_parallel(&Default::default(), &references, &contigs, 64)
+                .unwrap();
         assert_eq!(parallel, evidence);
         assert_eq!(overprovisioned, evidence);
         let by_locus = evidence

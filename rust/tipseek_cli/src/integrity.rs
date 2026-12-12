@@ -28,12 +28,39 @@ pub fn validate_pairs(samples: &[Sample]) -> Result<(), String> {
     Ok(())
 }
 
+pub const HEADER: &str = "relative_path\tsize_bytes\tsha256\n";
+
+pub fn row(root: &Path, path: &Path) -> Result<String, String> {
+    let name = path
+        .strip_prefix(root)
+        .map_err(|e| e.to_string())?
+        .to_str()
+        .ok_or("non-UTF8 output path")?;
+    if name.contains(['\t', '\n', '\r']) {
+        return Err("invalid output path for TSV".into());
+    }
+    let size = fs::metadata(path)
+        .map_err(|e| format!("{name}: {e}"))?
+        .len();
+    let hash = file_sha256(path).map_err(|e| format!("{name}: {e}"))?;
+    Ok(format!("{name}\t{size}\t{hash}\n"))
+}
+
 pub fn outputs(root: &Path, assembled: bool) -> Result<String, String> {
+    inventory(root, assembled, false)
+}
+
+pub fn sample_outputs(root: &Path) -> Result<String, String> {
+    inventory(root, true, true)
+}
+
+fn inventory(root: &Path, assembled: bool, sample: bool) -> Result<String, String> {
     let mut rows = vec![];
     fn visit(
         root: &Path,
         dir: &Path,
         assembled: bool,
+        sample: bool,
         rows: &mut Vec<String>,
     ) -> Result<(), String> {
         for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
@@ -41,13 +68,20 @@ pub fn outputs(root: &Path, assembled: bool) -> Result<String, String> {
             let path = entry.path();
             let kind = entry.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
+                if dir == root && entry.file_name() == ".tipseek" {
+                    continue;
+                }
                 if assembled
-                    && dir.parent() == Some(root)
+                    && (if sample {
+                        dir == root
+                    } else {
+                        dir.parent() == Some(root)
+                    })
                     && matches!(entry.file_name().to_str(), Some("filtered" | "filtered_pe"))
                 {
                     continue;
                 }
-                visit(root, &path, assembled, rows)?;
+                visit(root, &path, assembled, sample, rows)?;
                 continue;
             }
             let rel = path.strip_prefix(root).unwrap();
@@ -65,36 +99,45 @@ pub fn outputs(root: &Path, assembled: bool) -> Result<String, String> {
             {
                 continue;
             }
-            let name = rel.to_str().ok_or("non-UTF8 output path")?;
-            if name.contains(['\t', '\n', '\r']) {
-                return Err("invalid output path for TSV".into());
-            }
-            let size = entry.metadata().map_err(|e| e.to_string())?.len();
-            let hash = file_sha256(&path).map_err(|e| format!("{name}: {e}"))?;
-            rows.push(format!("{name}\t{size}\t{hash}\n"));
+            rows.push(row(root, &path)?);
         }
         Ok(())
     }
-    visit(root, root, assembled, &mut rows)?;
+    visit(root, root, assembled, sample, &mut rows)?;
     rows.sort();
-    Ok(format!(
-        "relative_path\tsize_bytes\tsha256\n{}",
-        rows.concat()
-    ))
+    Ok(format!("{HEADER}{}", rows.concat()))
 }
 
-pub fn verify(root: &Path, assembled: bool) -> Result<(), String> {
-    let saved = fs::read_to_string(root.join("workflow_outputs.tsv"))
-        .map_err(|_| "missing workflow_outputs.tsv, rerun in a fresh directory")?;
-    let current = outputs(root, assembled)?;
-    if saved != current || saved.lines().count() < 2 {
-        let files: std::collections::HashSet<_> = current.lines().collect();
-        let name = saved
-            .lines()
-            .find(|row| !files.contains(row))
-            .and_then(|r| r.split('\t').next())
-            .unwrap_or("output set");
-        return Err(format!("--resume refused: missing or changed {name}"));
+pub fn verify(root: &Path, records: &Path) -> Result<(), String> {
+    let saved = fs::read_to_string(records.join("workflow_outputs.tsv"))
+        .map_err(|_| "missing workflow_outputs.tsv")?;
+    verify_rows(root, &saved)
+}
+
+pub fn verify_rows(root: &Path, saved: &str) -> Result<(), String> {
+    use std::path::Component;
+    let mut lines = saved.lines();
+    if lines.next() != Some(HEADER.trim_end()) || saved.lines().count() < 2 || root.is_symlink() {
+        return Err(format!(
+            "invalid receipt or sample directory: {}",
+            root.display()
+        ));
+    }
+    for line in lines {
+        let (name, _) = line.split_once('\t').ok_or("invalid receipt row")?;
+        let mut path = root.to_owned();
+        for part in Path::new(name).components() {
+            let Component::Normal(part) = part else {
+                return Err("invalid receipt path".into());
+            };
+            path.push(part);
+            if path.is_symlink() {
+                return Err(format!("--resume refused: symlink at {name}"));
+            }
+        }
+        if !path.is_file() || row(root, &path)?.trim_end() != line {
+            return Err(format!("--resume refused: missing or changed {name}"));
+        }
     }
     Ok(())
 }
