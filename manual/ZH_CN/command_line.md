@@ -1,6 +1,6 @@
 # TipSeek 命令行指南
 
-[English](../EN_US/command_line.md) · [项目总览](../../README.md) · [输出说明](output.md)
+[English](../EN_US/command_line.md) · [项目总览](../../README_ZH.md) · [输出说明](output.md)
 
 TipSeek 是 Rust 原生的参考引导 gene 与 UCE 恢复、exon/intron 注释、动物线粒体组装、RAD 补充、marker profiling、群体分析和保守 repeatome 分析工具。本仓库不包含 GUI 或内置演示数据。[综合示意图](../../docs/assets/tipseek-vs-geneminer2-innovations.png)概括了相对于 GeneMiner2 衍生 gene-recovery 核心的扩展。
 

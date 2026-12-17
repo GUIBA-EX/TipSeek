@@ -1,0 +1,157 @@
+<p align="center">
+  <img src="docs/images/tipseek_logo.png" alt="TipSeek logo" width="760">
+</p>
+
+# TipSeek
+
+**从短读长测序数据中快速、低内存地恢复系统发育标记**
+
+[![CI](https://github.com/GUIBA-EX/TipSeek/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/GUIBA-EX/TipSeek/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/GUIBA-EX/TipSeek/actions/workflows/codeql.yml/badge.svg?branch=master)](https://github.com/GUIBA-EX/TipSeek/actions/workflows/codeql.yml)
+[![Latest release](https://img.shields.io/github/v/release/GUIBA-EX/TipSeek?display_name=tag)](https://github.com/GUIBA-EX/TipSeek/releases/latest)
+[![MSRV: 1.87](https://img.shields.io/badge/MSRV-1.87-orange)](rust-toolchain.toml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+
+[English](README.md) · **中文** · [下载](https://github.com/GUIBA-EX/TipSeek/releases/latest) · [使用手册](manual/ZH_CN/command_line.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/GUIBA-EX/TipSeek/issues)
+
+TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中恢复超保守元件（UCE）及其侧翼序列、核基因和动物线粒体基因组。程序从 FASTQ 文件中招募与各个目标匹配的读段，再进行局部组装，无需先组装整个基因组。
+
+## 选择工作流
+
+| 研究目的 | 命令或参数 | 主要输出 |
+| --- | --- | --- |
+| [恢复 UCE 及侧翼序列](docs/assembler_ZH.md) | `filter assemble --assembly-mode uce` | 组装序列、位点支持证据和样本汇总表 |
+| [恢复核基因](docs/gene_ZH.md) | 默认流程 | 按样本和基因家族整理的候选序列 |
+| [注释外显子与内含子](docs/exon_ZH.md) | `--assembly-mode exon` | 编码序列、外显子边界和 GFF3 注释 |
+| [重建单拷贝直系同源基因（SCO）](docs/exon_ZH.md#sco) | `sco` | 按参考坐标排列的序列及冲突记录 |
+| [组装动物线粒体基因组](docs/mitochondria_CN.md) | `mito` | 环状或部分基因组及支持证据 |
+
+![TipSeek 工作流及在 GeneMiner2 基因组装核心基础上扩展的功能](docs/assets/tipseek-vs-geneminer2-innovations.png)
+
+## 安装
+
+### Linux x86_64 预编译版
+
+[v1.6.13 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.6.13) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
+
+```bash
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.6.13/TipSeek-v1.6.13-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.6.13-linux-x86_64.tar.gz
+cd TipSeek-v1.6.13-linux-x86_64
+cli/tipseek --version
+```
+
+### 从源码编译
+
+安装 Git、Rust 1.87（含 Cargo）、C/C++ 编译器及 zlib 开发包。仓库中的工具链配置已指定 Rust 版本。
+
+```bash
+git clone --branch v1.6.13 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+cd TipSeek
+cargo run --locked -p xtask -- build
+cli/tipseek --version
+```
+
+TipSeek 运行时无需 Python。部分工作流会调用外部工具，所需软件见[命令行指南](manual/ZH_CN/command_line.md)。
+
+## 快速开始
+
+在包含 `cli/` 的目录中运行以下命令。请将示例路径替换为实际路径。下面的命令为一个双端测序样本生成以制表符分隔的样本表，**不含表头**。
+
+```bash
+printf 'S1\t%s\t%s\n' "$PWD/reads/S1_R1.fq.gz" "$PWD/reads/S1_R2.fq.gz" > samples.tsv
+```
+
+每个样本占一行。UCE 提取要求 R1 和 R2 来自两个不同的文件。默认核基因流程也支持单端数据，此时省略第三列。参考目录中每个位点或基因家族各用一个 FASTA 文件。
+
+### 1. 恢复 UCE 及侧翼序列
+
+使用 `filter assemble` 可在序列恢复后结束分析。以下示例同时记录侧翼长度和资源占用。
+
+```bash
+cli/tipseek filter assemble --assembly-mode uce \
+  -f samples.tsv -r uce_references -o uce_out -p auto \
+  --uce-flank-stats --workflow-profile
+```
+
+先查看 `uce_out/sample_summary.tsv` 中各样本的回收情况，再查看 `uce_out/uce_flanks.tsv` 中的侧翼长度。每个样本目录下的 `results/` 保存通过筛选的组装序列，`uce_assembly_summary.csv` 记录各位点的支持证据。
+
+默认进行一轮读段补回。TipSeek 仅用样本读段延伸序列，不用探针序列填补缺口。若要继续合并位点并建树，请同时去掉 `filter assemble` 和仅适用于提取流程的 `--uce-flank-stats`。完整命令及所需软件见 [UCE 参数说明](manual/ZH_CN/command_line.md#73-组装与-uce)。
+
+### 2. 恢复核基因
+
+```bash
+cli/tipseek -f samples.tsv -r family_references -o gene_out -p auto
+```
+
+在 `gene_out/gene/family_summary.tsv` 中查看各家族的候选序列统计。同一基因的多个片段可能分别成为候选序列，因此不能仅凭候选数判断拷贝数。
+
+### 3. 注释外显子与内含子
+
+Exon 模式已包含核基因恢复步骤。需要编码序列或 SCO 时，可以直接从这里开始。默认使用 **miniprot 0.18 或更高版本**，请确保可从 `PATH` 调用。也可安装 `exonerate-rs`，并在命令中加上 `--gene-exon-backend exonerate-rs`。
+
+```bash
+cli/tipseek --assembly-mode exon \
+  -f samples.tsv -r family_references -o exon_out -p auto
+```
+
+TipSeek 默认将编码区核酸参考翻译为蛋白质。若参考序列含有内含子，可用 `--gene-protein-reference DIR` 提供对应的蛋白质 FASTA。注释结果位于 `exon_out/exon/`。如需重建 SCO，请保留 `exon_out/gene/`、`exon_out/exon/` 及各样本目录下的 `filtered_pe/`。
+
+### 4. 从 Exon 结果重建 SCO
+
+默认的 **Standard** 模式复用已保存的比对结果和分配给各家族的读段。请在原 Exon 目录之外指定一个尚不存在的输出目录。
+
+```bash
+cli/tipseek sco --run exon_out -o sco_standard -p auto
+```
+
+**Sensitive** 模式还会核对其他参考蛋白，并扫描完整双端文库以补回缺失区域。文库表**必须含表头**。样本名要与 `exon_out/gene/samples/` 下的目录名完全一致，本例为 `1_S1`。读段路径可使用绝对路径，也可相对于文库表所在目录。
+
+```bash
+printf 'sample\tread1\tread2\n1_S1\treads/S1_R1.fq.gz\treads/S1_R2.fq.gz\n' > libraries.tsv
+cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+  --panel family_references --library libraries.tsv -p auto
+```
+
+若要比较两种模式对同一组目标的恢复效果，请在 Standard 命令中也加上 `--panel family_references`。两种模式都在新目录中写入 `sco/<家族>.fasta` 和 `manifest/sco_recovery.tsv`。缺失或无法裁决的碱基保留为 `N`。Sensitive 可能恢复更多序列，也可能增加不同注释后端之间的分歧。判断序列是否来自同一直系同源拷贝前，请复核 `sco_copy_qc/` 中的证据。详见 [SCO 指南](docs/exon_ZH.md#sco)。
+
+### 5. 组装动物线粒体基因组
+
+此流程适用于线粒体基因组通常为单条环状染色体的动物。请提供带注释的 GenBank 参考文件。
+
+```bash
+cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
+```
+
+默认流程若无法确认稳定的环状结构，即使已组装出部分序列，也可能报错退出。请查看 `mito_out/<样本>/mito/mitochondrial_assembly_summary.tsv` 中的组装状态。
+
+## 其他工作流
+
+| 使用指南 | 命令 | 用途 |
+| --- | --- | --- |
+| [群体遗传分析](docs/population_ZH.md) | `population` | 构建群体参考序列、检测变异并进行主成分分析 |
+| [标记分析](docs/profiling_ZH.md) | `profiling` | 评估标记支持度并恢复 ITS2 多拷贝序列。仅凭支持度不能鉴定物种 |
+| [RAD 数据整合](docs/rad_CN.md) | `rad-probe` → `rad` → `rad-validate` | 将全基因组测序样本加入 RAD 矩阵，验证位点两侧的序列 |
+| [重复序列分析](docs/te_ZH.md) | `te` | 无需参考基因组即可构建重复序列库并估计丰度 |
+
+## 复现与续跑
+
+- 记录 `cli/tipseek --version --verbose` 输出的版本信息，保留运行清单。若文件大小和修改时间均未变化，程序可能无法识别内容变动。
+- 原生 UCE 的 `filter assemble` 流程支持按样本续跑。在原命令后加上 `--resume`，保持样本表路径不变。可以在表尾追加新样本，请勿修改或重排原有行。
+- 对支持清理的流程，使用 `--cleanup-intermediates --cleanup-dry-run` 预览待删除文件。先完成 SCO 重建，再清理家族读段。
+
+详细说明见[命令行指南](manual/ZH_CN/command_line.md)、[输出文件说明](manual/ZH_CN/output.md)和[读段筛选指南](docs/filter_ZH.md)。
+
+## 引用 TipSeek
+
+请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
+
+> TipSeek contributors (2026). *TipSeek* (v1.6.13) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.6.13).
+
+## 致谢与许可
+
+TipSeek 的参考引导基因组装模块源自 GeneMiner2。使用该模块时，请同时引用原始论文。
+
+Yu XY, Tang ZZ, Zhang Z, Song YX, He H, Shi Y, Hou JQ, Yu Y. 2026. **GeneMiner2**: Accurate and automated recovery of genes from genome-skimming data. *Molecular Ecology Resources* 26:e70111. [doi:10.1111/1755-0998.70111](https://doi.org/10.1111/1755-0998.70111)
+
+TipSeek 采用 [GPL-3.0-or-later](LICENSE) 许可。第三方代码来源与许可说明见 [NOTICE](NOTICE)。

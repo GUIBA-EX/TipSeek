@@ -1,6 +1,6 @@
 # 输出文件
 
-[English](../EN_US/output.md) · [项目总览](../../README.md) · [命令行指南](command_line.md)
+[English](../EN_US/output.md) · [项目总览](../../README_ZH.md) · [命令行指南](command_line.md)
 
 本文档说明 TipSeek 的主要输出路径；各工作流审计表的具体字段与生物学接纳边界见对应工作流说明。[综合示意图](../../docs/assets/tipseek-vs-geneminer2-innovations.png)展示了主要路线之间的关系。
 

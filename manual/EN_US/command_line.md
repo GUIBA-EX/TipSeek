@@ -1,6 +1,6 @@
 # TipSeek Command-Line Guide
 
-[中文](../ZH_CN/command_line.md) · [project overview](../../README_EN.md) · [output guide](output.md)
+[中文](../ZH_CN/command_line.md) · [project overview](../../README.md) · [output guide](output.md)
 
 TipSeek is a Rust-native command-line toolkit for reference-guided gene and UCE recovery, exon/intron annotation, animal mitochondrial assembly, RAD augmentation, marker profiling, population analysis, and conservative repeatome analysis. This repository does not include a GUI or bundled demonstration data. The [integrated schematic](../../docs/assets/tipseek-vs-geneminer2-innovations.png) summarizes the additions beyond the GeneMiner2-derived gene-recovery core.
 

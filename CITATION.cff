@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "Please cite the TipSeek version used in your analysis."
+type: software
+title: TipSeek
+authors:
+  - name: TipSeek contributors
+version: "1.6.13"
+date-released: "2026-12-17"
+repository-code: "https://github.com/GUIBA-EX/TipSeek"
+url: "https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.6.13"
+license: GPL-3.0-or-later

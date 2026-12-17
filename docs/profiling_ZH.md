@@ -1,6 +1,6 @@
 # 3. Profiling
 
-[English version](profiling_EN.md) · [项目总览](../README.md) · [命令行指南](../manual/ZH_CN/command_line.md) · [输出说明](../manual/ZH_CN/output.md)
+[English version](profiling_EN.md) · [项目总览](../README_ZH.md) · [命令行指南](../manual/ZH_CN/command_line.md) · [输出说明](../manual/ZH_CN/output.md)
 
 Profiling 默认从 WGS 或 metagenome reads 中免组装恢复 marker 的参考序列级证据，不估计生物量比例。可选的 `--profile-copy-mode host|symbiont` 增加 ITS2 多拷贝组装及 reads 支持检查。
 

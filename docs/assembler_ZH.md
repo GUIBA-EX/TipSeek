@@ -1,6 +1,6 @@
 # 2. Assembler
 
-[English version](assembler_EN.md) · [项目总览](../README.md) · [命令行指南](../manual/ZH_CN/command_line.md)
+[English version](assembler_EN.md) · [项目总览](../README_ZH.md) · [命令行指南](../manual/ZH_CN/command_line.md)
 
 Assembler 将招募后的逐 locus reads 组装为 contig。应按生物学目标选择流程，而不是按测序平台或文库名称选择。
 

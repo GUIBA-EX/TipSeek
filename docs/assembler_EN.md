@@ -1,6 +1,6 @@
 # 2. Assembler
 
-[中文版本](assembler_ZH.md) · [project overview](../README_EN.md) · [command-line guide](../manual/EN_US/command_line.md)
+[中文版本](assembler_ZH.md) · [project overview](../README.md) · [command-line guide](../manual/EN_US/command_line.md)
 
 Assembly turns recruited locus reads into contigs. Choose the workflow by biological target, not by sequencer or library label.
 
