@@ -24,6 +24,8 @@ const FASTA_EXTENSIONS: &[&str] = &["fa", "fas", "fasta"];
 
 #[path = "../gene_annotation/family_scheduler.rs"]
 mod family_scheduler;
+#[path = "../gene_annotation/miniprot_batch.rs"]
+mod miniprot_batch;
 #[path = "../gene_annotation/replay_guard.rs"]
 mod replay_guard;
 #[path = "../gene_annotation/sco_rebuild.rs"]
@@ -1425,12 +1427,12 @@ fn validated_miniprot_version(executable: &str) -> io::Result<String> {
 
 #[derive(Clone, Debug)]
 enum AnnotationBackend {
-    Miniprot(String),
+    Miniprot(String, Option<miniprot_batch::Config>),
     Exonerate,
 }
 impl From<String> for AnnotationBackend {
     fn from(value: String) -> Self {
-        Self::Miniprot(value)
+        Self::Miniprot(value, None)
     }
 }
 struct AnnotationOutput {
@@ -1446,37 +1448,40 @@ impl AnnotationOutput {
 impl AnnotationBackend {
     fn name(&self) -> &'static str {
         match self {
-            Self::Miniprot(_) => "miniprot",
+            Self::Miniprot(..) => "miniprot",
             Self::Exonerate => "exonerate-rs",
         }
     }
     fn raw_name(&self) -> &'static str {
         match self {
-            Self::Miniprot(_) => "raw_miniprot",
+            Self::Miniprot(..) => "raw_miniprot",
             Self::Exonerate => "raw_exonerate",
         }
     }
     fn extension(&self) -> &'static str {
         match self {
-            Self::Miniprot(_) => "gff3",
+            Self::Miniprot(..) => "gff3",
             Self::Exonerate => "vulgar",
         }
     }
     fn failed(&self) -> &'static str {
         match self {
-            Self::Miniprot(_) => "miniprot_failed",
+            Self::Miniprot(..) => "miniprot_failed",
             Self::Exonerate => "exonerate_failed",
         }
     }
     fn no_model(&self) -> &'static str {
         match self {
-            Self::Miniprot(_) => "no_miniprot_model",
+            Self::Miniprot(..) => "no_miniprot_model",
             Self::Exonerate => "no_exonerate_model",
         }
     }
     fn version(&self) -> io::Result<String> {
-        if let Self::Miniprot(executable) = self {
-            return validated_miniprot_version(executable);
+        if let Self::Miniprot(executable, config) = self {
+            return match config {
+                Some(c) => Ok(c.version.clone()),
+                None => validated_miniprot_version(executable),
+            };
         }
         let directory = env::temp_dir().join(format!(
             "tipseek-exonerate-version-{}-{}",
@@ -1515,7 +1520,7 @@ impl AnnotationBackend {
         max_intron: usize,
         directory: &Path,
     ) -> io::Result<(AnnotationOutput, String)> {
-        if let Self::Miniprot(executable) = self {
+        if let Self::Miniprot(executable, _) = self {
             let (output, command) =
                 run_miniprot(executable, target, proteins, threads, max_intron)?;
             return Ok((
@@ -1559,7 +1564,7 @@ impl AnnotationBackend {
         sequence: &str,
         proteins: &BTreeMap<String, String>,
     ) -> io::Result<gm2_tools::gene_annotation::ParseReport> {
-        if matches!(self, Self::Miniprot(_)) {
+        if matches!(self, Self::Miniprot(..)) {
             return Ok(gm2_tools::gene_annotation::parse_miniprot_output(text));
         }
         let lengths = proteins
@@ -1603,6 +1608,7 @@ fn selected_backend(options: &HashMap<String, Vec<String>>) -> AnnotationBackend
                 .and_then(|v| v.first())
                 .cloned()
                 .unwrap_or_else(|| "miniprot".into()),
+            None,
         ),
         "exonerate-rs" => AnnotationBackend::Exonerate,
         _ => {
@@ -1706,7 +1712,7 @@ fn annotate_with_reads(
             "gene model coverage thresholds must satisfy 0 <= minimum <= complete <= 1",
         ));
     }
-    let backend = backend.into();
+    let mut backend = backend.into();
     if matches!(backend, AnnotationBackend::Exonerate) && shadow_executable.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1714,6 +1720,15 @@ fn annotate_with_reads(
         ));
     }
     let backend_version = backend.version()?;
+    if let AnnotationBackend::Miniprot(_, slot) = &mut backend {
+        slot.get_or_insert_with(|| miniprot_batch::Config::new(backend_version.clone()));
+    }
+    let helper = match &backend {
+        AnnotationBackend::Miniprot(_, Some(c)) if shadow_executable.is_none() => {
+            c.helper.as_deref()
+        }
+        _ => None,
+    };
     if workers > 1 {
         return family_scheduler::annotate(
             &input,
@@ -1860,7 +1875,7 @@ fn annotate_with_reads(
     writeln!(
         provenance,
         "sample\tfamily_id\tcandidate\t{}\tcommand",
-        if matches!(backend, AnnotationBackend::Miniprot(_)) {
+        if matches!(backend, AnnotationBackend::Miniprot(..)) {
             "miniprot_version"
         } else {
             "exonerate_version"
@@ -1982,44 +1997,88 @@ fn annotate_with_reads(
             let mut handled_candidates = BTreeSet::new();
             let mut searched = BTreeSet::new();
             let jobs: Vec<_> = candidate_map.iter().collect();
-            let prepare = |(internal, (candidate, sequence)): &(&String, &(String,String))| -> io::Result<Option<(AnnotationOutput,String)>> {
-                if unanchored.contains(&(family.clone(), candidate.clone())) && !protein_screen.supports(sequence) {
-                    let short_supported = (30..60).contains(&sequence.len()) && {
-                        let (count, covered) = reads.segment_support(candidate, gm2_tools::gene_annotation::Interval::new(0, sequence.len()).unwrap());
-                        protein_screen.supports_read_backed_short(sequence, count, covered)
-                    };
-                    if !short_supported { return Ok(None); }
-                }
-                let targets_path = family_work.join(format!("{internal}.targets.fasta"));
-                fs::write(&targets_path, format!(">{internal}\n{sequence}\n"))?;
-                backend.run(&targets_path, &protein_path, "1", max_intron, &family_raw.join(internal)).map(Some)
+            type Job<'a> = (&'a String, &'a (String, String));
+            let prepare =
+                |chunk: &[Job<'_>]| -> io::Result<Vec<Option<(AnnotationOutput, String)>>> {
+                    let mut accepted = Vec::new();
+                    let mut slots = Vec::new();
+                    for (slot, &(internal, (candidate, sequence))) in chunk.iter().enumerate() {
+                        if unanchored.contains(&(family.clone(), candidate.clone()))
+                            && !protein_screen.supports(sequence)
+                        {
+                            let short_supported = (30..60).contains(&sequence.len()) && {
+                                let (count, covered) = reads.segment_support(
+                                    candidate,
+                                    gm2_tools::gene_annotation::Interval::new(0, sequence.len())
+                                        .unwrap(),
+                                );
+                                protein_screen.supports_read_backed_short(sequence, count, covered)
+                            };
+                            if !short_supported {
+                                continue;
+                            }
+                        }
+                        slots.push(slot);
+                        accepted.push((internal.as_str(), sequence.as_str()));
+                    }
+                    let mut results: Vec<_> = (0..chunk.len()).map(|_| None).collect();
+                    if accepted.is_empty() {
+                        return Ok(results);
+                    }
+                    if let Some(driver) = helper {
+                        match miniprot_batch::run(driver,&family_work,&protein_path,max_intron,&accepted) {
+                        Ok(outputs)=>{
+                            for (&slot,result) in slots.iter().zip(outputs){results[slot]=Some(result);}
+                            return Ok(results);
+                        }
+                        Err(err)=> eprintln!("Batch failed for {sample}/{family}: {err}. Retrying individual candidates."),
+                    }
+                    }
+                    for (&slot, (internal, sequence)) in slots.iter().zip(accepted) {
+                        let path = family_work.join(format!("{internal}.targets.fasta"));
+                        fs::write(&path, format!(">{internal}\n{sequence}\n"))?;
+                        results[slot] = Some(backend.run(
+                            &path,
+                            &protein_path,
+                            "1",
+                            max_intron,
+                            &family_raw.join(internal),
+                        )?);
+                    }
+                    Ok(results)
+                };
+            // Same family workers and concurrency budget. Only the number
+            // of independent targets submitted per process changes.
+            let chunk_size = if helper.is_some() {
+                miniprot_batch::LIMIT
+            } else {
+                1
             };
-            // Bound both subprocess concurrency and retained output memory. Each
-            // worker owns its candidate directory; model/export order is stable.
             let mut next_candidate = 0;
             while next_candidate < jobs.len() {
-                let end =
-                    (next_candidate + family_scheduler::candidate_width(workers)).min(jobs.len());
+                let end = (next_candidate
+                    + family_scheduler::candidate_width(workers) * chunk_size)
+                    .min(jobs.len());
                 let batch = &jobs[next_candidate..end];
                 next_candidate = end;
-                let outputs = if batch.len() == 1 {
-                    vec![prepare(&batch[0])?]
-                } else {
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = batch
-                            .iter()
-                            .map(|job| scope.spawn(|| prepare(job)))
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|handle| {
-                                handle
-                                    .join()
-                                    .map_err(|_| io::Error::other("annotation worker panicked"))?
-                            })
-                            .collect::<io::Result<Vec<_>>>()
-                    })?
-                };
+                let outputs =
+                    if batch.len() <= chunk_size {
+                        prepare(batch)?
+                    } else {
+                        std::thread::scope(|scope| {
+                            let handles: Vec<_> = batch
+                                .chunks(chunk_size)
+                                .map(|chunk| scope.spawn(|| prepare(chunk)))
+                                .collect();
+                            let mut results = Vec::with_capacity(batch.len());
+                            for handle in handles {
+                                results.extend(handle.join().map_err(|_| {
+                                    io::Error::other("annotation worker panicked")
+                                })??);
+                            }
+                            Ok::<_, io::Error>(results)
+                        })?
+                    };
                 for (&(internal, (candidate, sequence)), output) in batch.iter().zip(outputs) {
                     let Some((result, command_text)) = output else {
                         handled_candidates.insert(candidate.clone());

@@ -1,3 +1,6 @@
+mod compact;
+mod stride4;
+
 use ahash::AHashMap;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -456,10 +459,8 @@ impl Record {
 struct SequenceReader {
     input: BufReader<Box<dyn Read>>,
     kind: FileKind,
-    pending_header: Option<Vec<u8>>,
+    pending_header: bool,
     line_scratch: Vec<u8>,
-    header_scratch: Vec<u8>,
-    plus_scratch: Vec<u8>,
     finished: bool,
     keep_text_lines: bool,
 }
@@ -469,10 +470,8 @@ impl SequenceReader {
         Ok(Self {
             input: open_input(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?,
             kind,
-            pending_header: None,
+            pending_header: false,
             line_scratch: Vec::with_capacity(512),
-            header_scratch: Vec::with_capacity(256),
-            plus_scratch: Vec::with_capacity(16),
             finished: false,
             keep_text_lines,
         })
@@ -513,70 +512,75 @@ impl SequenceReader {
         if self.finished {
             return Ok(false);
         }
-        let header = if let Some(header) = self.pending_header.take() {
-            header
-        } else {
+        if !self.pending_header {
             loop {
                 if !self.read_scratch()? {
                     self.finished = true;
                     return Ok(false);
                 }
                 if self.line_scratch.first() == Some(&b'>') {
-                    break std::mem::take(&mut self.line_scratch);
+                    break;
                 }
                 if !self.line_scratch.is_empty() {
                     return Err("FASTA sequence encountered before a header".to_string());
                 }
             }
-        };
+        }
+        self.pending_header = false;
+        if self.keep_text_lines {
+            std::mem::swap(&mut record.header, &mut self.line_scratch);
+        }
         loop {
             if !self.read_scratch()? {
                 self.finished = true;
                 break;
             }
             if self.line_scratch.first() == Some(&b'>') {
-                self.pending_header = Some(std::mem::take(&mut self.line_scratch));
+                self.pending_header = true;
                 break;
             }
             record.sequence.extend_from_slice(&self.line_scratch);
         }
-        if self.keep_text_lines {
-            record.header = header;
-        }
         Ok(true)
     }
 
-    fn next_fastq_into(&mut self, record: &mut Record) -> AppResult<bool> {
+    // The binary modes need only the marker. Keep the slow path for blank
+    // lines, malformed records and verbatim text output.
+    fn fastq_marker(&mut self, marker: u8, line: &mut Vec<u8>) -> AppResult<bool> {
         loop {
-            let mut header = std::mem::take(&mut self.header_scratch);
-            let present = self.read_line_into(&mut header)?;
-            self.header_scratch = header;
-            if !present {
+            if !self.keep_text_lines
+                && self.input.fill_buf().map_err(|e| e.to_string())?.first() == Some(&marker)
+            {
+                self.input.skip_until(b'\n').map_err(|e| e.to_string())?;
+                return Ok(true);
+            }
+            if !self.read_line_into(line)? {
                 return Ok(false);
             }
-            if !self.header_scratch.is_empty() {
-                break;
+            if marker == b'@' && line.is_empty() {
+                continue;
             }
+            if line.first() != Some(&marker) {
+                return Err(if marker == b'@' {
+                    "malformed FASTQ record"
+                } else {
+                    "malformed FASTQ plus line"
+                }
+                .into());
+            }
+            return Ok(true);
         }
-        if self.header_scratch.first() != Some(&b'@') {
-            return Err("malformed FASTQ record".to_string());
-        }
-        if self.keep_text_lines {
-            record.header.extend_from_slice(&self.header_scratch);
+    }
+
+    fn next_fastq_into(&mut self, record: &mut Record) -> AppResult<bool> {
+        if !self.fastq_marker(b'@', &mut record.header)? {
+            return Ok(false);
         }
         if !self.read_line_into(&mut record.sequence)? {
             return Err("truncated FASTQ sequence".to_string());
         }
-        let mut plus = std::mem::take(&mut self.plus_scratch);
-        if !self.read_line_into(&mut plus)? {
+        if !self.fastq_marker(b'+', &mut record.plus)? {
             return Err("truncated FASTQ plus line".to_string());
-        }
-        self.plus_scratch = plus;
-        if self.plus_scratch.first() != Some(&b'+') {
-            return Err("malformed FASTQ plus line".to_string());
-        }
-        if self.keep_text_lines {
-            record.plus.extend_from_slice(&self.plus_scratch);
         }
         if !self.read_line_into(&mut record.quality)? {
             return Err("truncated FASTQ quality".to_string());
@@ -625,8 +629,9 @@ enum ReferenceHits {
     Packed { offset: u32, len: u32 },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum KmerStore {
+    Mapped(compact::Index),
     Short(AHashMap<u64, ReferenceHits>),
     Medium(AHashMap<u128, ReferenceHits>),
     Long(AHashMap<Vec<u8>, ReferenceHits>),
@@ -642,6 +647,7 @@ impl KmerStore {
     }
     fn len(&self) -> usize {
         match self {
+            Self::Mapped(index) => index.len(),
             Self::Short(map) => map.len(),
             Self::Medium(map) => map.len(),
             Self::Long(map) => map.len(),
@@ -649,6 +655,7 @@ impl KmerStore {
     }
     fn reserve(&mut self, additional: usize) {
         match self {
+            Self::Mapped(_) => unreachable!("immutable dictionary"),
             Self::Short(map) => map.reserve(additional),
             Self::Medium(map) => map.reserve(additional),
             Self::Long(map) => map.reserve(additional),
@@ -656,13 +663,33 @@ impl KmerStore {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct KmerIndex {
     k: usize,
     reference_names: Vec<String>,
     store: KmerStore,
     pending_hits: Vec<Vec<u32>>,
     packed_hits: Vec<u32>,
+}
+
+fn short_kmers(sequence: &[u8], k: usize, mut visit: impl FnMut(u64)) {
+    let mask = u64::MAX >> (64 - 2 * k);
+    let reverse_shift = 2 * (k - 1);
+    let (mut forward, mut reverse, mut valid) = (0_u64, 0_u64, 0_usize);
+    for &base in sequence {
+        if let Some(code) = base_code(base) {
+            forward = ((forward << 2) | code as u64) & mask;
+            reverse = (reverse >> 2) | (((3 - code) as u64) << reverse_shift);
+            valid += 1;
+            if valid >= k {
+                visit(forward.min(reverse));
+            }
+        } else {
+            forward = 0;
+            reverse = 0;
+            valid = 0;
+        }
+    }
 }
 
 impl KmerIndex {
@@ -762,6 +789,7 @@ impl KmerIndex {
 
     fn finalize_hits(&mut self) -> AppResult<()> {
         match &mut self.store {
+            KmerStore::Mapped(_) => unreachable!("immutable dictionary"),
             KmerStore::Short(map) => {
                 for hit in map.values_mut() {
                     Self::pack_pending_hit(hit, &self.pending_hits, &mut self.packed_hits)?;
@@ -820,23 +848,7 @@ impl KmerIndex {
         }
         match self.k {
             0..=32 => {
-                let mask = self.short_mask();
-                let reverse_shift = 2 * (self.k - 1);
-                let (mut forward, mut reverse, mut valid) = (0_u64, 0_u64, 0_usize);
-                for &base in sequence {
-                    if let Some(code) = base_code(base) {
-                        forward = ((forward << 2) | code as u64) & mask;
-                        reverse = (reverse >> 2) | (((3 - code) as u64) << reverse_shift);
-                        valid += 1;
-                        if valid >= self.k {
-                            self.insert_short(forward.min(reverse), reference);
-                        }
-                    } else {
-                        forward = 0;
-                        reverse = 0;
-                        valid = 0;
-                    }
-                }
+                short_kmers(sequence, self.k, |key| self.insert_short(key, reference));
             }
             33..=64 => {
                 let mask = self.medium_mask();
@@ -882,6 +894,15 @@ impl KmerIndex {
             return;
         }
         let tail = sequence.len() - self.k;
+        if step == 4 && sequence.len() <= stride4::MAX_BASES {
+            if let KmerStore::Mapped(index) = &self.store {
+                let mut keys = [0u64; stride4::MAX_KEYS];
+                if let Some(n) = stride4::windows(sequence, self.k, &mut keys) {
+                    index.collect_stride4(&mut keys[..n], tail, collector);
+                    return;
+                }
+            }
+        }
         match self.k {
             0..=32 => {
                 let mask = self.short_mask();
@@ -966,6 +987,10 @@ impl KmerIndex {
     }
 
     fn collect_short(&self, key: u64, collector: &mut HitCollector) {
+        if let KmerStore::Mapped(index) = &self.store {
+            index.collect(key, collector);
+            return;
+        }
         let KmerStore::Short(map) = &self.store else {
             unreachable!("short lookup in long-kmer index");
         };
@@ -1185,30 +1210,7 @@ fn reference_paths(reference: &Path) -> AppResult<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn reference_content_hash(reference: &Path) -> AppResult<[u8; 32]> {
-    let paths = reference_paths(reference)?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"GM2-MainFilter-reference-v1\0");
-    for path in paths {
-        let name = reference_basename(&path)?;
-        hasher.update((name.len() as u64).to_le_bytes());
-        hasher.update(name.as_bytes());
-        let mut reader = SequenceReader::open(&path, FileKind::Fasta, false)?;
-        let mut record = Record::default();
-        while reader.next_record_into(&mut record)? {
-            hasher.update((record.sequence.len() as u64).to_le_bytes());
-            hasher.update(&record.sequence);
-        }
-    }
-    Ok(hasher.finalize().into())
-}
-
-fn build_index(
-    reference: &Path,
-    k: usize,
-    compute_hash: bool,
-) -> AppResult<(KmerIndex, Option<[u8; 32]>)> {
-    // 首次构建时把内容哈希和索引合在一遍参考读取里，避免额外 I/O。
+fn reference_files(reference: &Path) -> AppResult<(Vec<PathBuf>, Vec<String>)> {
     let paths = reference_paths(reference)?;
     let names: Vec<String> = paths
         .iter()
@@ -1220,13 +1222,21 @@ fn build_index(
             return Err(format!("duplicate reference locus name: {name}"));
         }
     }
+    Ok((paths, names))
+}
+
+fn visit_sequences(
+    paths: &[PathBuf],
+    names: &[String],
+    compute_hash: bool,
+    mut visit: impl FnMut(u32, &[u8]),
+) -> AppResult<Option<[u8; 32]>> {
     let mut hasher = compute_hash.then(Sha256::new);
     if let Some(hasher) = &mut hasher {
         hasher.update(b"GM2-MainFilter-reference-v1\0");
     }
-    let mut index = KmerIndex::new(k, names);
     for (reference_id, path) in paths.iter().enumerate() {
-        let name = &index.reference_names[reference_id];
+        let name = &names[reference_id];
         if let Some(hasher) = &mut hasher {
             hasher.update((name.len() as u64).to_le_bytes());
             hasher.update(name.as_bytes());
@@ -1238,11 +1248,25 @@ fn build_index(
                 hasher.update((record.sequence.len() as u64).to_le_bytes());
                 hasher.update(&record.sequence);
             }
-            index.add_reference_sequence(&record.sequence, reference_id as u32);
+            visit(reference_id as u32, &record.sequence);
         }
     }
+    Ok(hasher.map(|hasher| hasher.finalize().into()))
+}
+
+fn build_index(
+    reference: &Path,
+    k: usize,
+    compute_hash: bool,
+) -> AppResult<(KmerIndex, Option<[u8; 32]>)> {
+    let (paths, names) = reference_files(reference)?;
+    let mut index = KmerIndex::new(k, Vec::new());
+    let hash = visit_sequences(&paths, &names, compute_hash, |id, seq| {
+        index.add_reference_sequence(seq, id)
+    })?;
+    index.reference_names = names;
     index.finalize_hits()?;
-    Ok((index, hasher.map(|hasher| hasher.finalize().into())))
+    Ok((index, hash))
 }
 
 fn write_u16(out: &mut impl Write, value: u16) -> io::Result<()> {
@@ -1281,6 +1305,7 @@ fn write_dictionary(index: &KmerIndex, reference_hash: &[u8; 32], path: &Path) -
         out.write_all(name.as_bytes()).map_err(|e| e.to_string())?;
     }
     match &index.store {
+        KmerStore::Mapped(_) => unreachable!("already serialized"),
         KmerStore::Short(map) => {
             for (value, hits) in map {
                 out.write_all(&[0]).map_err(|e| e.to_string())?;
@@ -1363,7 +1388,13 @@ fn probe_dictionary(path: &Path, requested_k: usize) -> AppResult<()> {
     if &read_array::<4>(&mut input)? != CACHE_MAGIC {
         return Err("legacy or invalid k-mer dictionary; rebuilding".to_string());
     }
-    if read_u16(&mut input)? != CACHE_VERSION {
+    if read_u16(&mut input)?
+        != (if requested_k <= 32 {
+            compact::VERSION
+        } else {
+            CACHE_VERSION
+        })
+    {
         return Err("unsupported k-mer dictionary version".to_string());
     }
     let flags = read_u16(&mut input)?;
@@ -1771,9 +1802,7 @@ fn encode_gm2_into(record: &Record, output: &mut Vec<u8>) -> AppResult<()> {
         .checked_mul(2)
         .and_then(|size| size.checked_add(6))
         .ok_or_else(|| "GM2 record size overflow".to_string())?;
-    if output.capacity() < capacity {
-        output.reserve(capacity - output.capacity());
-    }
+    output.reserve(capacity);
     output.resize(6, 0);
 
     let mut last_chunk = 0_u8;
@@ -1960,54 +1989,58 @@ fn write_read_counts(output: &Path, names: &[String], counts: &[u64]) -> AppResu
     Ok(())
 }
 
+fn prepare_index(args: &Args, logger: &mut Logger) -> AppResult<KmerIndex> {
+    let Some(path) = &args.dictionary else {
+        let (index, _) = build_index(&args.reference, args.kmer, false)?;
+        logger.log(&format!(
+            "Built k-mer dictionary with {} entries.",
+            index.len()
+        ));
+        return Ok(index);
+    };
+    let k = args.kmer;
+    let (paths, names) = reference_files(&args.reference)?;
+    if path.exists() {
+        let cached = probe_dictionary(path, k).and_then(|_| {
+            let hash = visit_sequences(&paths, &names, true, |_, _| {})?.unwrap();
+            if k <= 32 {
+                compact::load(path, k, &hash, names.clone())
+            } else {
+                load_dictionary(path, k, &hash)
+            }
+        });
+        match cached {
+            Ok(index) => {
+                logger.log(&format!(
+                    "Loaded k-mer dictionary with {} entries.",
+                    index.len()
+                ));
+                return Ok(index);
+            }
+            Err(reason) => logger.log(&format!("Ignoring reusable dictionary: {reason}")),
+        }
+    }
+    let index = if k <= 32 {
+        compact::build(path, k, &paths, names)?
+    } else {
+        let (index, hash) = build_index(&args.reference, k, true)?;
+        write_dictionary(&index, &hash.unwrap(), path)?;
+        index
+    };
+    logger.log(&format!(
+        "Built k-mer dictionary with {} entries.",
+        index.len()
+    ));
+    Ok(index)
+}
+
 fn run(args: Args) -> AppResult<()> {
     // 索引只建一次，随后按输入 read 逐条分到命中的 locus。
     fs::create_dir_all(&args.output).map_err(|e| e.to_string())?;
     let mut logger = Logger::new(&args.output)?;
     logger.log("Getting information from references...");
     let started = Instant::now();
-    let cached = args
-        .dictionary
-        .as_ref()
-        .filter(|path| path.exists())
-        .map(|path| {
-            probe_dictionary(path, args.kmer)?;
-            let reference_hash = reference_content_hash(&args.reference)?;
-            load_dictionary(path, args.kmer, &reference_hash)
-        });
-    let index = match cached {
-        Some(Ok(index)) => {
-            logger.log(&format!(
-                "Loaded k-mer dictionary with {} entries.",
-                index.len()
-            ));
-            index
-        }
-        Some(Err(reason)) => {
-            logger.log(&format!("Ignoring reusable dictionary: {reason}"));
-            let (index, hash) = build_index(&args.reference, args.kmer, true)?;
-            logger.log(&format!(
-                "Built k-mer dictionary with {} entries.",
-                index.len()
-            ));
-            if let (Some(path), Some(hash)) = (&args.dictionary, hash.as_ref()) {
-                write_dictionary(&index, hash, path)?;
-            }
-            index
-        }
-        None => {
-            let need_hash = args.dictionary.is_some();
-            let (index, hash) = build_index(&args.reference, args.kmer, need_hash)?;
-            logger.log(&format!(
-                "Built k-mer dictionary with {} entries.",
-                index.len()
-            ));
-            if let (Some(path), Some(hash)) = (&args.dictionary, hash.as_ref()) {
-                write_dictionary(&index, hash, path)?;
-            }
-            index
-        }
-    };
+    let index = prepare_index(&args, &mut logger)?;
     let mut fallback_indices = Vec::with_capacity(args.fallback_kmers.len());
     for &fallback_k in &args.fallback_kmers {
         let (fallback, _) = build_index(&args.reference, fallback_k, false)?;
@@ -2204,6 +2237,62 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_reader(data: &'static [u8], kind: FileKind, keep_text_lines: bool) -> SequenceReader {
+        SequenceReader {
+            input: BufReader::with_capacity(3, Box::new(data)),
+            kind,
+            pending_header: false,
+            line_scratch: Vec::new(),
+            finished: false,
+            keep_text_lines,
+        }
+    }
+
+    #[test]
+    fn fastq_binary_skip_preserves_validation_and_text_mode() {
+        for text in [true, false] {
+            let mut reader = test_reader(
+                b"\r\n@name 1\r\nAcGu\r\n+name 1\r\n!#@+\r\n@2\nT\n+\n?",
+                FileKind::Fastq,
+                text,
+            );
+            let mut record = Record::default();
+            assert!(reader.next_record_into(&mut record).unwrap());
+            assert_eq!(record.sequence, b"AcGu");
+            assert_eq!(record.quality, b"!#@+");
+            assert_eq!(record.header, if text { &b"@name 1"[..] } else { &[] });
+            assert_eq!(record.plus, if text { &b"+name 1"[..] } else { &[] });
+            assert!(reader.next_record_into(&mut record).unwrap());
+            assert_eq!(record.sequence, b"T");
+            assert_eq!(record.quality, b"?");
+            assert!(!reader.next_record_into(&mut record).unwrap());
+            for malformed in [
+                &b"bad\nA\n+\n!"[..],
+                b"@x\nA\n-\n!",
+                b"@x\nA\n+",
+                b"@x\nAC\n+\n!",
+            ] {
+                assert!(test_reader(malformed, FileKind::Fastq, text)
+                    .next_record_into(&mut record)
+                    .is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_fasta_reuses_pending_header_across_records() {
+        for text in [true, false] {
+            let mut reader = test_reader(b"\n>a\nAC\nGT\n>b\n>c\nUU", FileKind::Fasta, text);
+            let mut record = Record::default();
+            for (name, seq) in [(b">a", &b"ACGT"[..]), (b">b", b""), (b">c", b"UU")] {
+                assert!(reader.next_record_into(&mut record).unwrap());
+                assert_eq!(record.header, if text { &name[..] } else { &[] });
+                assert_eq!(record.sequence, seq);
+            }
+            assert!(!reader.next_record_into(&mut record).unwrap());
+        }
+    }
 
     fn normalized_kmer(sequence: &[u8]) -> Option<Vec<u8>> {
         sequence

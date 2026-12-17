@@ -2,13 +2,13 @@
 
 [English](mainfilter-performance_EN.md)
 
-本文记录当前 Rust `MainFilterNew` 与上游历史 Haxe/C++ 基线的真实 UCE 对比、性能设计与兼容性边界。它只讨论 reads 招募的工程性能；不将运行时间等同于 UCE recovery、组装准确性或群体遗传推断质量。
+本文记录采用 v4 缓存的 Rust `MainFilterNew` 与上游历史 Haxe/C++ 基线的真实 UCE 对比、性能设计与兼容性边界。它只讨论 reads 招募的工程性能；不将运行时间等同于 UCE recovery、组装准确性或群体遗传推断质量。
 
 ## 结论：真实 Haxe/C++ 对比
 
-历史 MainFilter 基线为 Haxe 编译的 C++/hxcpp 实现，源码仅在上游仓库保留。本次以该上游源码重新编译历史二进制，并与当前 Rust 二进制在完全相同的真实 UCE 数据、参考、参数和输出模式下比较。
+历史 MainFilter 基线为 Haxe 编译的 C++/hxcpp 实现，源码仅在上游仓库保留。本次以该上游源码重新编译历史二进制，并与当时的 Rust 二进制在完全相同的真实 UCE 数据、参考、参数和输出模式下比较。
 
-| 情形 | 历史 Haxe/C++ | 当前 Rust | 改善 |
+| 情形 | 历史 Haxe/C++ | Rust（v4 缓存） | 改善 |
 | --- | ---: | ---: | ---: |
 | 首次建 cache + 过滤 | 20.32 s | 3.52 s | **82.7% 更快**（5.8×） |
 | 复用 cache + 过滤 | 18.35 s | 3.72 s | **79.7% 更快**（4.9×） |
@@ -54,9 +54,9 @@
 | --- | --- | --- | --- |
 | k-mer 表示 | 长模式与通用容器开销 | 2-bit rolling key：`u64`（`k≤32`）、`u128`（`33–64`）；仅 `k>64` 用字节键。 | canonical key、歧义碱基和 read 末端检查规则保持。 |
 | 双链匹配 | 正反链 k-mer 处理 | canonical k-mer，一次查询覆盖正反链。 | `-gr` 仅保留为兼容参数。 |
-| 多 locus 命中 | 分散容器与间接访问 | `ReferenceHits` + 连续 `packed_hits`；结构实测为 12 bytes。 | locus ID 集合不变。 |
-| 索引查找 | 通用散列表与对象访问 | `AHashMap` 的原生整数/字节 key。 | 哈希表迭代顺序不作为输出语义。 |
-| dictionary cache | 旧格式、较多逐项 I/O | v4 cache、参考内容 SHA-256、4 MiB `BufWriter`、加载时直写 `packed_hits`。 | cache 不匹配、损坏或过期时安全重建。 |
+| 多 locus 命中 | 分散容器与间接访问 | v5 将单靶标编号直接写入记录，多靶标记录指向连续编号列表。 | locus ID 集合不变。 |
+| 索引查找 | 通用散列表与对象访问 | v5 先检查桶内位图，再核对完整键。其他路径使用 `AHashMap`。 | 哈希表迭代顺序不作为输出语义。 |
+| dictionary cache | 旧格式、较多逐项 I/O | v5 通过只读映射共享索引，校验参考内容与字典完整性。 | cache 不匹配、损坏或过期时安全重建。 |
 | FASTA/FASTQ | Haxe 字符串与对象路径 | 字节级 `read_until`、复用行与记录缓冲，不进行全 read 大写复制。 | 正常 FASTA/FASTQ 输出字节不变。 |
 | gzip | 历史 `GzipReader` 路径 | 外层 reader 与 zlib `gzbuffer` 均为 1 MiB；构建时通过 `pkg-config zlib-ng` 自动直连原生 zlib-ng，未检测到时保留运行时 zlib-ng 探测并最终回退系统 zlib。 | 解压得到的字节不变；zlib-ng 仍是可选构建依赖。 |
 | 输出 | buffer flush 与反复文件操作 | 常驻句柄、每 locus 缓冲、64 MiB 高水位/32 MiB 低水位批量 flush。 | 每个文件的记录内容与顺序不变。 |
@@ -67,7 +67,9 @@
 
 dictionary cache 只依赖参考内容、locus 名、k-mer 长度与索引格式；扫描步长 `-s` 不改变参考 dictionary，只改变 reads 上的探测位置。共享 cache 只能用于相同参考与相同 `-kf` 的工作。
 
-Rust cache 当前为 v4。旧 Rust cache、历史 Haxe cache、损坏 cache 或参考内容发生变化时都会被拒绝并重建；不允许静默读错索引。
+当 `16 ≤ k ≤ 32` 时，MainFilter 使用 v5 缓存，其他长度继续使用 v4。格式不兼容或参考内容变化时自动重建。上面的历史比较使用 v4。
+
+v5 先对完整的 canonical k-mer 做可逆置换。高位决定桶号，剩余部分能放入 32 位时，每条记录占 8 字节，否则占 12 字节。桶位图只用于排除未命中项。写入者在新文件中构建并校验索引，随后原子替换目标文件。已有读者继续使用原映射。
 
 ## 不作为正式工作流性能结论的内容
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.0 — Faster read filtering and optional miniprot batching
+
+- MainFilter now shares a compact read-only index across sample processes for k-mer lengths of 16–32. Existing dictionaries in this range rebuild on first use. Single-sample gene and Exon runs skip a separate index preparation step.
+- With `-s 4`, MainFilter groups lookups for eligible short reads and uses AVX2 when available. Other CPUs retain a scalar path. The process allocation and meaning of `-p` stay the same.
+- Exon can now batch up to 64 candidates per family worker with miniprot 0.18-r281. Each candidate keeps its own index, ranking and GFF3 identifiers. Failed batches retry individually. Standard and Sensitive SCO recovery are unchanged.
+
 ## v1.6.13 — Standard and Sensitive SCO recovery
 
 - Run `tipseek sco --run exon_out -o sco_out` to replay an existing Exon analysis with Standard. Keep the original family read directories. The command creates a new result directory without invoking an aligner.

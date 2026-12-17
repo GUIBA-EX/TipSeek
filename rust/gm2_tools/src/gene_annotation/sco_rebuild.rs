@@ -384,7 +384,7 @@ pub(super) fn recover_with_reads(
                                     .join(&job.family)
                                     .join(format!("{internal}.vulgar"));
                                 let (backend, raw) = if mini.is_file() {
-                                    (AnnotationBackend::Miniprot(String::new()), mini)
+                                    (AnnotationBackend::Miniprot(String::new(), None), mini)
                                 } else if exo.is_file() {
                                     (AnnotationBackend::Exonerate, exo)
                                 } else {

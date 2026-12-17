@@ -1,0 +1,50 @@
+"""Compare the optional driver with independent stock miniprot calls."""
+import argparse
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+
+def check(stock, batch, root):
+    if subprocess.check_output([stock, "--version"]).strip() != b"0.18-r281":
+        raise RuntimeError("this check requires miniprot 0.18-r281")
+    rng = random.Random(7006)
+    codons = dict(zip("ACDEFGHIKLMNPQRSTVWY",
+                      "GCT TGT GAT GAA TTT GGT CAT ATT AAA CTT ATG AAT CCT CAA CGT TCT ACT GTT TGG TAT".split()))
+    peptide = "".join(rng.choices(list(codons), k=160))
+    dna = "".join(codons[x] for x in peptide)
+    queries = root / "proteins.faa"
+    queries.write_text(f">full\n{peptide}\n>partial\n{peptide[12:98]}\n")
+    candidates = [
+        "N" * 51, dna, dna.translate(str.maketrans("ACGT", "TGCA"))[::-1],
+        dna[:90], dna[:210] + "GT" + "N" * 800 + "AG" + dna[210:],
+        dna[:65] + dna[66:], dna + dna, "ACGT" * 32, dna[:19],
+    ]
+    expected = bytearray()
+    targets = root / "batch.fa"
+    with targets.open("w") as out:
+        for i, seq in enumerate(candidates):
+            name = f"TSK{i:06d}"
+            record = f">{name}\n{seq}\n"
+            out.write(record)
+            single = root / "single.fa"
+            single.write_text(record)
+            expected.extend(f"##tipseek-target {name}\n".encode())
+            expected.extend(subprocess.run([
+                stock, "--gff", "-j", "1", "-G", "50000", "-L", "10", "-n", "2",
+                "--outc", "0", "--outs", "0.20", "-N", "32", "--outn", "32",
+                "-t", "1", single, queries], capture_output=True, check=True).stdout)
+    actual = subprocess.check_output([batch, "50000", targets, queries])
+    if b"\tmRNA\t" not in expected or actual != expected:
+        raise RuntimeError("independent and batch GFF3 output differ or no models were generated")
+    print(f"{len(candidates)} independent GFF3 outputs match")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--miniprot", default="miniprot")
+    parser.add_argument("--batch", default="target/release/tipseek-miniprot-batch")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(args.miniprot, args.batch, Path(tmp))

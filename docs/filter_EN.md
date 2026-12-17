@@ -33,11 +33,15 @@ In `gene`, `exon`, and `--legacy-uce-filter` routes, a hit in either mate retain
 
 MainFilter uses a canonical representation of each k-mer and its reverse complement, so one lookup covers both strands. `-gr` is retained only for compatibility. A read may recruit to more than one locus in the broad first pass; `refilter` handles that ambiguity later.
 
+With a memory-mapped dictionary, `-s 4` and k from 16 to 32, MainFilter advances four bases at a time on reads up to 256 bp and queries the index in batches. It preserves probe order, including the terminal window, and the paired-read span rule. On x86-64 it automatically uses AVX2 encoding when available. Other CPUs use scalar encoding. Longer reads, reads with ambiguous bases and other step sizes retain the original scan.
+
 `ref_reads_count_dict.txt` records reads recruited to each locus in the first pass. It is neither final assembly coverage nor a gene/allele copy-number estimate.
 
 ## Cache
 
-Use `--reuse-reference-cache` for an unchanged reference. A dictionary stores the canonical policy, k-mer length, locus names, and a SHA-256 of reference content. A content, k-mer, or format mismatch rejects the old cache and rebuilds it rather than silently reusing it.
+Use `--reuse-reference-cache` to reuse a dictionary across runs. For a single gene or exon sample, the filter process prepares the dictionary itself. For multiple samples, TipSeek prepares one dictionary before starting the sample processes. The meaning of `-p` is unchanged.
+
+For `-kf` values from 16 to 32, MainFilter maps a compact dictionary read-only. The operating system can share file pages among sample processes. Each process can count these pages in its RSS. Do not edit or truncate the dictionary during a run. TipSeek rebuilds older dictionaries on first use and checks reference names and sequences, k, strand policy, format and file integrity on load. Longer k-mers retain the previous dictionary format.
 
 The scan step does not alter the reference dictionary; it only changes which read positions are probed. Share a cache directory only among jobs using the same reference and `-kf`.
 

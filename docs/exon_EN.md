@@ -37,6 +37,31 @@ cli/tipseek --assembly-mode exon \
 
 The default backend requires miniprot 0.18 or later. Alternatively, select `--gene-exon-backend exonerate-rs` to use `exonerate-rs` from PATH without miniprot. TipSeek first writes recovered candidates to `exon_output/gene/`, then writes structural results to `exon_output/exon/`.
 
+## Optional miniprot batching
+
+### Linux binary package
+
+Install miniprot 0.18-r281 separately. From the extracted package directory, run the following command before starting Exon. Individual calls remain the default and apply automatically if the version differs.
+
+```bash
+export TIPSEEK_MINIPROT_BATCH="$PWD/optional/tipseek-miniprot-batch"
+```
+
+### Source builds
+
+On Linux x86-64 with miniprot 0.18-r281, Python 3.12+, Make, GCC and zlib development files, run these commands from the repository root. Replace the example path with the installed miniprot executable.
+
+```bash
+cargo run --locked -p xtask -- build
+python3 scripts/miniprot_batch/build.py
+python3 scripts/miniprot_batch/check.py --miniprot /path/to/miniprot
+export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
+```
+
+Use `cli/tipseek` in the Exon command above with the same executable supplied via `--gene-miniprot`. The builder downloads and verifies the pinned v0.18 source. Pass `--archive /path/to/v0.18.tar.gz` to build offline. Include the accompanying `LICENSE.miniprot` when distributing the helper.
+
+Each family worker submits up to 64 candidates at a time. Each candidate has its own sparse index, alignment ranking and GFF3 IDs. The worker budget and `-p` are unchanged. Failed or incomplete batches retry individually. Padded joins and shadow validation still use the original path. Batching changes command records and stderr logs. Run `unset TIPSEEK_MINIPROT_BATCH` to disable it.
+
 ## Method
 
 1. The default gene workflow recruits, refilters, and assembles reads, then summarizes candidates across samples.

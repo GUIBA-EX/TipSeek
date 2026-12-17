@@ -37,6 +37,31 @@ cli/tipseek --assembly-mode exon \
 
 默认注释后端要求 miniprot 0.18 或更高版本；也可指定 `--gene-exon-backend exonerate-rs`，从当前环境 PATH 调用 `exonerate-rs`，此时不需要 miniprot。TipSeek 先将恢复候选写入 `exon_output/gene/`，再将结构结果写入 `exon_output/exon/`。
 
+## 可选的 miniprot 批处理
+
+### Linux 预编译包
+
+单独安装 miniprot 0.18-r281，在解压目录下执行以下命令，然后照常运行 Exon。默认逐条调用，版本不匹配时也会逐条调用。
+
+```bash
+export TIPSEEK_MINIPROT_BATCH="$PWD/optional/tipseek-miniprot-batch"
+```
+
+### 从源码构建
+
+在已装有 miniprot 0.18-r281、Python 3.12+、Make、GCC 和 zlib 开发文件的 Linux x86-64 上，从仓库根目录构建并验证批处理组件。将示例路径换成本机的 miniprot 路径。
+
+```bash
+cargo run --locked -p xtask -- build
+python3 scripts/miniprot_batch/build.py
+python3 scripts/miniprot_batch/check.py --miniprot /path/to/miniprot
+export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
+```
+
+运行上文的 Exon 命令时使用 `cli/tipseek`，并用 `--gene-miniprot` 指定同一个 miniprot。构建脚本下载并核验固定的 v0.18 源码包，也可用 `--archive /path/to/v0.18.tar.gz` 离线构建。分发组件时保留随附的 `LICENSE.miniprot`。
+
+每个家族工作进程一次最多处理 64 条候选，按候选单独建立稀疏索引并独立比对，保留各自的命中排名和 GFF3 编号。进程预算与 `-p` 含义不变。批次失败或返回不完整时逐候选重试。补 N 复注释和影子验证仍走原路径。批处理的命令记录和 stderr 与普通模式不同。用 `unset TIPSEEK_MINIPROT_BATCH` 恢复普通模式。
+
 ## 实现方法
 
 1. 默认 gene 工作流完成 reads 招募、refilter、组装及跨样本候选汇总。

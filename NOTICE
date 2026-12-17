@@ -14,3 +14,8 @@ third-party work retains its original copyright and license notice.
 Earlier releases made under the MIT License remain available under the terms
 of that license. This notice applies to the current and later releases unless
 a file states otherwise.
+
+The optional tipseek-miniprot-batch executable incorporates modified code
+from miniprot v0.18 (https://github.com/lh3/miniprot). Its MIT license is
+included in scripts/miniprot_batch/LICENSE.miniprot and distributed beside
+the executable in the Linux package.

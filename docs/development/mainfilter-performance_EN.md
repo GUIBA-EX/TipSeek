@@ -2,13 +2,13 @@
 
 [中文](mainfilter-performance.md)
 
-This note records a real UCE comparison between the current Rust `MainFilterNew` and the historical upstream Haxe/C++ baseline, together with performance design and compatibility boundaries. It addresses engineering performance of read recruitment only; runtime is not a proxy for UCE recovery, assembly accuracy, or population-genetic inference quality.
+This note records a real UCE comparison between Rust `MainFilterNew` with the v4 cache and the historical upstream Haxe/C++ baseline, together with performance design and compatibility boundaries. It addresses engineering performance of read recruitment only; runtime is not a proxy for UCE recovery, assembly accuracy, or population-genetic inference quality.
 
 ## Result: real Haxe/C++ comparison
 
-The historical MainFilter baseline is the C++/hxcpp implementation compiled from Haxe, whose source remains in the upstream repository. The historical binary was rebuilt from that source and compared with the current Rust binary using identical real UCE reads, references, options, and output mode.
+The historical MainFilter baseline is the C++/hxcpp implementation compiled from Haxe, whose source remains in the upstream repository. The historical binary was rebuilt from that source and compared with the Rust binary used at the time using identical real UCE reads, references, options, and output mode.
 
-| Scenario | Historical Haxe/C++ | Current Rust | Improvement |
+| Scenario | Historical Haxe/C++ | Rust (v4 cache) | Improvement |
 | --- | ---: | ---: | ---: |
 | Build cache + filter | 20.32 s | 3.52 s | **82.7% faster** (5.8×) |
 | Reuse cache + filter | 18.35 s | 3.72 s | **79.7% faster** (4.9×) |
@@ -54,9 +54,9 @@ The raw count files cannot be compared directly with `cmp`: the historical Haxe 
 | --- | --- | --- | --- |
 | k-mer representation | Long-mode and generic-container overhead | 2-bit rolling keys: `u64` for `k≤32`, `u128` for `33–64`, and byte keys only for `k>64`. | Canonical keys, ambiguous bases, and read-end checks are preserved. |
 | Strand matching | Separate forward/reverse k-mer handling | Canonical k-mers cover both strands with one lookup. | `-gr` remains only for compatibility. |
-| Multi-locus hits | Scattered containers and indirection | `ReferenceHits` plus contiguous `packed_hits`; measured structure size is 12 bytes. | The locus-ID set is unchanged. |
-| Index lookup | Generic hash tables and object access | Native integer/byte keys in `AHashMap`. | Hash-table iteration order is not output semantics. |
-| Dictionary cache | Older format and many small I/O operations | v4 cache, reference-content SHA-256, a 4 MiB `BufWriter`, and direct loading into `packed_hits`. | Mismatched, damaged, or stale caches are rebuilt safely. |
+| Multi-locus hits | Scattered containers and indirection | v5 stores a single locus ID inline or an offset into a contiguous list of IDs. | The locus-ID set is unchanged. |
+| Index lookup | Generic hash tables and object access | v5 checks a bucket bitmap followed by the full key. Other paths use `AHashMap`. | Hash-table iteration order is not output semantics. |
+| Dictionary cache | Older format and many small I/O operations | v5 uses a shared read-only mapping and checks reference content and file integrity. | Mismatched, damaged, or stale caches are rebuilt safely. |
 | FASTA/FASTQ | Haxe string/object path | Byte-level `read_until`, reused line/record buffers, and no whole-read uppercase copy. | Bytes emitted for valid FASTA/FASTQ remain unchanged. |
 | gzip | Historical `GzipReader` path | 1 MiB outer-reader and zlib `gzbuffer`; build-time native zlib-ng via `pkg-config`, with runtime probing and system-zlib fallback. | Decompressed bytes are unchanged; zlib-ng remains optional. |
 | Output | Buffer flushing and repeated file operations | Persistent handles, per-locus buffers, and batched flushing at 64 MiB high/32 MiB low watermarks. | Record content and ordering in each file remain unchanged. |
@@ -67,7 +67,9 @@ The raw count files cannot be compared directly with `cmp`: the historical Haxe 
 
 The dictionary cache depends only on reference content, locus names, k-mer length, and index format. Scan step `-s` changes probe positions on reads but not the reference dictionary. A shared cache is valid only for work using the same reference and `-kf`.
 
-The current Rust cache format is v4. Older Rust caches, historical Haxe caches, damaged caches, and caches for changed reference content are rejected and rebuilt; an incompatible index is never loaded silently.
+MainFilter uses v5 for `16 ≤ k ≤ 32` and retains v4 for longer keys. It rebuilds incompatible caches and caches for changed references. The historical comparison above used v4.
+
+In v5 a reversible permutation of the canonical k-mer supplies the bucket prefix. Records occupy 8 bytes when the remaining bits fit in 32 bits and 12 bytes otherwise. The bitmap only rules out misses. Writers build and validate a new file before replacing the dictionary atomically. Existing readers keep their original mapping.
 
 ## Exclusions from workflow-level performance claims
 

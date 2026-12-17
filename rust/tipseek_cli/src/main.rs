@@ -7176,7 +7176,12 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
     if let Some(parent) = dictionary.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    if (!is_uce || opt.legacy_uce_filter) && opt.commands.iter().any(|c| c == "filter") {
+    // A lone filter can create its own dictionary. Only prebuild when
+    // independent sample processes will need to share it.
+    if samples.len() > 1
+        && (!is_uce || opt.legacy_uce_filter)
+        && opt.commands.iter().any(|c| c == "filter")
+    {
         let index_args = vec![
             "-r".into(),
             opt.reference.clone(),
