@@ -118,6 +118,25 @@ pub struct GeneModel {
 }
 
 impl GeneModel {
+    /// A local aligner may report only one occurrence of a repeated peptide.
+    /// Keep the structural model, but do not assign its bases to one repeat.
+    pub fn check_reference(&mut self, reference: Option<&String>) {
+        self.check_reference_start(reference.and_then(|p| p.bytes().next()));
+        let (Some(reference), Some(peptide)) = (reference, self.protein.as_deref()) else {
+            return;
+        };
+        let peptide = peptide.strip_suffix('*').unwrap_or(peptide);
+        if self.exons.len() == 1
+            && !peptide.is_empty()
+            && self.query_interval_aa.len() == peptide.len()
+            && reference.get(self.query_interval_aa.start..self.query_interval_aa.end)
+                == Some(peptide)
+            && reference.find(peptide) != reference.rfind(peptide)
+        {
+            self.qc_flags.push("ambiguous_peptide_position".into());
+        }
+    }
+
     /// A reference beginning with M does not justify inventing a genomic start
     /// codon. Report the mismatch and keep an otherwise clean model partial.
     pub fn check_reference_start(&mut self, reference_start: Option<u8>) {

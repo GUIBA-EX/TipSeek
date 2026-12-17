@@ -52,7 +52,7 @@ jobs:
         run: |
           test -s cli/SHA256SUMS
           test -s cli/SBOM.spdx.json
-      - name: Verify installed binaries and UCE recovery
+      - name: Verify installed binaries, UCE recovery and SCO presets
         run: |
           (cd cli && sha256sum -c SHA256SUMS)
           python3 scripts/check_distribution.py

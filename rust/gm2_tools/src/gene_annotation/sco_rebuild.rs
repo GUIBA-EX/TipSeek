@@ -7,9 +7,26 @@ use std::sync::Mutex;
 
 const HEADER: &str = "sample\tfamily_id\tprotein_reference\tlength_nt\tobserved_nt\tmissing_nt\tconflict_nt\tprojected_models\tunmappable_models\tstatus\tcross_reference_models\tcoordinate_conflict_codons\treference_selection\tdominated_models";
 
+#[derive(Default, Copy, Clone)]
+pub(super) struct ReadInputs<'a> {
+    pub mode: Mode,
+    pub audit: Option<&'a Path>,
+    pub rescue: Option<&'a Path>,
+    pub panel: Option<&'a Path>,
+    pub library: Option<&'a Path>,
+}
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    P2,
+    P3a,
+    P3,
+    P3c,
+    P3d,
+}
 struct Input {
     sample: String,
-    fasta: PathBuf,
+    fasta: Option<PathBuf>,
     ids: Vec<(String, String, usize)>,
 }
 struct Job {
@@ -54,7 +71,7 @@ pub(super) fn recover(
         requested,
         fixed_manifest,
         config,
-        None,
+        ReadInputs::default(),
     )
 }
 
@@ -67,7 +84,7 @@ pub(super) fn recover_with_reads(
     requested: Option<&str>,
     fixed_manifest: Option<&Path>,
     config: ModelConfig,
-    reads_root: Option<&Path>,
+    reads: ReadInputs<'_>,
 ) -> io::Result<()> {
     let annotation = fs::canonicalize(annotation)?;
     let input = fs::canonicalize(input)?;
@@ -120,6 +137,19 @@ pub(super) fn recover_with_reads(
             }
         }
     }
+    let mut panel = BTreeMap::new();
+    if let Some(root) = reads.panel {
+        for path in sorted_directory_paths(root)? {
+            if let Some(id) = family_id(&path) {
+                if panel.insert(id, path).is_some() {
+                    return Err(invalid("duplicate family in rescue panel"));
+                }
+            }
+        }
+        if panel.is_empty() {
+            return Err(invalid("empty rescue panel"));
+        }
+    }
     let mut jobs: BTreeMap<String, Vec<Input>> = BTreeMap::new();
     for sample_path in sorted_directory_paths(&input.join("samples"))? {
         let candidates = sample_path.join("candidates");
@@ -131,6 +161,14 @@ pub(super) fn recover_with_reads(
             .unwrap()
             .to_string_lossy()
             .into_owned();
+        if let Some(root) = reads.rescue {
+            if !root.join(&sample).join("filtered_pe").is_dir() {
+                return Err(invalid(format!(
+                    "missing rescue read directory for {sample}"
+                )));
+            }
+        }
+        let mut present = BTreeSet::new();
         for fasta in sorted_directory_paths(&candidates)? {
             let Some(family) = family_id(&fasta) else {
                 continue;
@@ -143,12 +181,20 @@ pub(super) fn recover_with_reads(
             {
                 continue;
             }
+            present.insert(family.clone());
             jobs.entry(family.clone()).or_default().push(Input {
                 sample: sample.clone(),
-                fasta,
+                fasta: Some(fasta),
                 ids: ids
                     .remove(&(sample.clone(), family))
                     .ok_or_else(|| invalid("missing cached ID map for annotated family"))?,
+            });
+        }
+        for family in panel.keys().filter(|f| !present.contains(*f)) {
+            jobs.entry(family.clone()).or_default().push(Input {
+                sample: sample.clone(),
+                fasta: None,
+                ids: Vec::new(),
             });
         }
     }
@@ -187,7 +233,9 @@ pub(super) fn recover_with_reads(
                 }
             }
         }
-        if jobs.iter().any(|job| !fixed.contains_key(&job.family)) {
+        if jobs.iter().any(|job| {
+            job.samples.iter().any(|s| s.fasta.is_some()) && !fixed.contains_key(&job.family)
+        }) {
             return Err(invalid(
                 "backbone manifest does not cover every annotated family",
             ));
@@ -202,6 +250,22 @@ pub(super) fn recover_with_reads(
         ));
     }
     fs::create_dir_all(staging.join("sco"))?;
+    if reads.mode == Mode::P3d {
+        let samples = jobs
+            .iter()
+            .flat_map(|j| j.samples.iter().map(|s| s.sample.as_str()))
+            .collect();
+        fs::create_dir_all(staging.join("manifest"))?;
+        gm2_tools::gene_annotation::library::prepare(
+            reads
+                .library
+                .ok_or_else(|| invalid("missing library manifest"))?,
+            &panel,
+            &samples,
+            &staging,
+            workers,
+        )?;
+    }
     let next = AtomicUsize::new(0);
     let completed = AtomicUsize::new(0);
     let rows = Mutex::new(Vec::<(String, String, String, String)>::new());
@@ -214,16 +278,57 @@ pub(super) fn recover_with_reads(
                         let Some(job) = jobs.get(index) else {
                             break;
                         };
-                        let protein_path = proteins.get(&job.family).ok_or_else(|| {
-                            invalid(format!(
+                        let mut extra_stops = BTreeSet::new();
+                        let proteins: BTreeMap<String, String> = if let Some(path) =
+                            proteins.get(&job.family)
+                        {
+                            read_raw_fasta(path)?
+                                .into_iter()
+                                .map(|(h, s)| (h.split_whitespace().next().unwrap().to_owned(), s))
+                                .collect()
+                        } else if job.samples.iter().all(|s| s.fasta.is_none())
+                            && panel.contains_key(&job.family)
+                        {
+                            let records = read_raw_fasta(&panel[&job.family])?;
+                            let mut derived = BTreeMap::new();
+                            for (i, ((header, _), decision)) in records
+                                .iter()
+                                .zip(select_reference_translations(&records))
+                                .enumerate()
+                            {
+                                let Some(index) = decision.selected_index else {
+                                    continue;
+                                };
+                                let r = &decision.candidates[index];
+                                if r.protein.len() < 3 {
+                                    continue;
+                                }
+                                let id = format!(
+                                    "{}__auto{}",
+                                    safe_identifier(
+                                        header.split_whitespace().next().unwrap_or(header)
+                                    ),
+                                    i + 1
+                                );
+                                if r.terminal_stop {
+                                    extra_stops.insert(id.clone());
+                                }
+                                derived.insert(id, r.protein.clone());
+                            }
+                            if derived.is_empty() {
+                                return Err(invalid(format!(
+                                    "{}: no usable protein for rescue",
+                                    job.family
+                                )));
+                            }
+                            derived
+                        } else {
+                            return Err(invalid(format!(
                                 "{}: exact cached reference proteins unavailable",
                                 job.family
-                            ))
-                        })?;
-                        let proteins: BTreeMap<String, String> = read_raw_fasta(protein_path)?
-                            .into_iter()
-                            .map(|(h, s)| (h.split_whitespace().next().unwrap().to_owned(), s))
-                            .collect();
+                            )));
+                        };
+                        let msa = alignment(&annotation, &job.family, &proteins)?;
                         let lengths = proteins
                             .iter()
                             .map(|(id, s)| (id.clone(), s.len()))
@@ -232,7 +337,12 @@ pub(super) fn recover_with_reads(
                         let mut sample_dna = Vec::new();
                         let mut replay_audit = String::new();
                         for sample in &job.samples {
-                            let dna: BTreeMap<_, _> = read_dna_fasta(&sample.fasta)?
+                            let dna: BTreeMap<_, _> = sample
+                                .fasta
+                                .as_deref()
+                                .map(read_dna_fasta)
+                                .transpose()?
+                                .unwrap_or_default()
                                 .into_iter()
                                 .map(|r| {
                                     (r.id.split('|').next_back().unwrap().to_owned(), r.sequence)
@@ -304,11 +414,7 @@ pub(super) fn recover_with_reads(
                                         config,
                                     ) {
                                         Ok(mut model) => {
-                                            model.check_reference_start(
-                                                proteins
-                                                    .get(&raw.protein_id)
-                                                    .and_then(|p| p.bytes().next()),
-                                            );
+                                            model.check_reference(proteins.get(&raw.protein_id));
                                             models.push(model);
                                         }
                                         Err(_) => rejected += 1,
@@ -321,7 +427,7 @@ pub(super) fn recover_with_reads(
                                 job.family,
                                 models.len()
                             ));
-                            if let Some(root) = reads_root {
+                            if let Some(root) = reads.audit {
                                 audit_chains(
                                     &staging,
                                     root,
@@ -332,6 +438,22 @@ pub(super) fn recover_with_reads(
                                 )?;
                             }
                             sample_models.push(models);
+                            // Use exactly the candidates eligible for the live pass.
+                            let mut dna = dna;
+                            let allowed: BTreeSet<_> = sample
+                                .ids
+                                .iter()
+                                .filter(|(internal, id, _)| {
+                                    !internal.starts_with("TSKPAD")
+                                        && !excluded.contains(&(
+                                            sample.sample.clone(),
+                                            job.family.clone(),
+                                            id.clone(),
+                                        ))
+                                })
+                                .map(|(_, id, _)| id.as_str())
+                                .collect();
+                            dna.retain(|id, _| allowed.contains(id.as_str()));
                             sample_dna.push(dna);
                         }
                         // Candidate names are sample-local; only selection pools models.
@@ -347,15 +469,66 @@ pub(super) fn recover_with_reads(
                         for ((sample, models), dna) in
                             job.samples.iter().zip(&sample_models).zip(&sample_dna)
                         {
-                            let mut recovered = exon_recovery::reconstruct_with_candidates(
+                            let mut recovered = exon_recovery::reconstruct_checked(
                                 models,
                                 &proteins,
                                 Some(&reference),
                                 dna,
+                                msa.as_ref(),
+                                reads.mode != Mode::P2,
+                                matches!(reads.mode, Mode::P3c | Mode::P3d),
                             )
                             .map_err(invalid)?;
                             recovered.reference_selection = selection;
-                            if stops.contains(&(job.family.clone(), reference.clone())) {
+                            if let Some(root) = reads.rescue {
+                                let report = gm2_tools::gene_annotation::read_rescue::recover_mode(
+                                    root,
+                                    &sample.sample,
+                                    &job.family,
+                                    &proteins[&reference],
+                                    &mut recovered,
+                                    matches!(reads.mode, Mode::P3 | Mode::P3c | Mode::P3d),
+                                )?;
+                                write_rescue(
+                                    &staging,
+                                    &sample.sample,
+                                    &job.family,
+                                    sample.fasta.is_some(),
+                                    &report,
+                                    &recovered,
+                                )?;
+                            }
+                            if reads.mode != Mode::P2 {
+                                gm2_tools::gene_annotation::copy_path::resolve(&mut recovered);
+                                write_paths(&staging, &sample.sample, &job.family, &recovered)?;
+                            }
+                            if let Some(root) = reads
+                                .rescue
+                                .filter(|_| matches!(reads.mode, Mode::P3c | Mode::P3d))
+                            {
+                                let pairs = staging
+                                    .join("library_pool")
+                                    .join(&sample.sample)
+                                    .join(format!("{}.pairs", job.family));
+                                let extension = gm2_tools::gene_annotation::read_rescue::extend(
+                                    root,
+                                    &sample.sample,
+                                    &job.family,
+                                    &proteins[&reference],
+                                    &mut recovered,
+                                    (reads.mode == Mode::P3d).then_some(pairs.as_path()),
+                                )?;
+                                write_extensions(
+                                    &staging,
+                                    &sample.sample,
+                                    &job.family,
+                                    &recovered,
+                                    &extension,
+                                )?;
+                            }
+                            if extra_stops.contains(&reference)
+                                || stops.contains(&(job.family.clone(), reference.clone()))
+                            {
                                 recovered.append_terminal_stop(models);
                             }
                             append_fasta(
@@ -366,7 +539,18 @@ pub(super) fn recover_with_reads(
                                 ),
                                 &recovered.sequence,
                             )?;
-                            write_masks(&staging, &job.family, &sample.sample, &recovered)?;
+                            write_evidence(&staging, &job.family, &sample.sample, &recovered)?;
+                            if let Some(alignment) = &msa {
+                                write_aligned(
+                                    &staging,
+                                    &job.family,
+                                    &sample.sample,
+                                    models,
+                                    dna,
+                                    alignment,
+                                    &recovered,
+                                )?;
+                            }
                             manifest.push_str(&row(&sample.sample, &job.family, &recovered));
                             for (source, map) in &recovered.maps {
                                 projection.push_str(&format!(
@@ -386,7 +570,9 @@ pub(super) fn recover_with_reads(
                             let mut direct =
                                 exon_recovery::reconstruct(models, &lengths, Some(&reference))
                                     .map_err(invalid)?;
-                            if stops.contains(&(job.family.clone(), reference.clone())) {
+                            if extra_stops.contains(&reference)
+                                || stops.contains(&(job.family.clone(), reference.clone()))
+                            {
                                 direct.append_terminal_stop(models);
                             }
                             controls.push_str(&format!(
@@ -441,6 +627,23 @@ pub(super) fn recover_with_reads(
         fs::remove_dir_all(out.join("sco"))?;
     }
     fs::rename(staging.join("sco"), out.join("sco"))?;
+    // Per-worker local predictions may have used a different backbone.
+    for folder in [
+        "exon_fragments",
+        "sco_aligned",
+        "sco_qc",
+        "read_rescue",
+        "candidate_scores",
+        "sco_copy_qc",
+        "sco_extensions",
+    ] {
+        if in_place && out.join(folder).exists() {
+            fs::remove_dir_all(out.join(folder))?;
+        }
+        if staging.join(folder).exists() {
+            fs::rename(staging.join(folder), out.join(folder))?;
+        }
+    }
     if out.join("sco_masks").exists() {
         fs::remove_dir_all(out.join("sco_masks"))?;
     }
@@ -527,12 +730,352 @@ fn audit_chains(
     writer.flush()
 }
 
-pub(super) fn write_masks(
+pub(super) fn alignment(
+    root: &Path,
+    family: &str,
+    proteins: &BTreeMap<String, String>,
+) -> io::Result<Option<BTreeMap<String, String>>> {
+    let path = root
+        .join("manifest/protein_alignments")
+        .join(format!("{family}.faa"));
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let mut rows = BTreeMap::new();
+    for (header, seq) in read_raw_fasta(&path)? {
+        let id = header.split_whitespace().next().unwrap_or_default();
+        let row = seq.to_ascii_uppercase();
+        if proteins.get(id) != Some(&row.replace('-', ""))
+            || rows.insert(id.to_owned(), row).is_some()
+        {
+            return Err(invalid("protein alignment does not match cached proteins"));
+        }
+    }
+    if rows.len() != proteins.len() {
+        return Err(invalid("incomplete protein alignment"));
+    }
+    Ok(Some(rows))
+}
+
+pub(super) fn write_aligned(
+    root: &Path,
+    family: &str,
+    sample: &str,
+    models: &[GeneModel],
+    dna: &BTreeMap<String, String>,
+    msa: &BTreeMap<String, String>,
+    recovered: &exon_recovery::ScoSequence,
+) -> io::Result<()> {
+    let sequence = exon_recovery::aligned_sequence(models, dna, msa, recovered).map_err(invalid)?;
+    let dir = root.join("sco_aligned");
+    fs::create_dir_all(&dir)?;
+    append_fasta(
+        &dir.join(format!("{family}.fasta")),
+        &format!("{sample}|{family} status=protein_alignment_composite"),
+        &sequence,
+    )
+}
+
+fn write_extensions(
+    out: &Path,
+    sample: &str,
+    family: &str,
+    sco: &exon_recovery::ScoSequence,
+    e: &gm2_tools::gene_annotation::read_rescue::Extension,
+) -> io::Result<()> {
+    let dir = out.join("sco_extensions");
+    fs::create_dir_all(&dir)?;
+    let mut w = BufWriter::new(
+        fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join(format!("{family}.tsv")))?,
+    );
+    if w.get_ref().metadata()?.len() == 0 {
+        writeln!(w,"sample\tfamily\tsources\tquorum_aa\tchanged_aa\tguide_pairs\tassigned_pairs\tduplicate_pairs\tnew_pairs\tnew_recruited\tmethod\tstart_0\tend_0\tadded_nt\tmin_starts\tdna")?;
+    }
+    let g = sco
+        .copy_path
+        .guide
+        .as_ref()
+        .ok_or_else(|| invalid("missing guide"))?;
+    let prefix = format!(
+        "{sample}\t{family}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        g.sources,
+        g.consensus.bytes().filter(|b| *b != b'X').count(),
+        g.changed,
+        e.reference.recruited,
+        e.assigned,
+        e.duplicate,
+        e.library.pairs,
+        e.library.recruited
+    );
+    if e.reference.contigs.is_empty() && e.library.contigs.is_empty() {
+        writeln!(w, "{prefix}\t.\t.\t.\t0\t0\t.")?;
+    }
+    for h in e.reference.contigs.iter().chain(&e.library.contigs) {
+        writeln!(
+            w,
+            "{prefix}\t{}\t{}\t{}\t{}\t{}\t{}",
+            h.extension.unwrap(),
+            h.start,
+            h.start + h.dna.len(),
+            h.added,
+            h.min_starts,
+            h.dna
+        )?;
+    }
+    w.flush()
+}
+
+fn write_paths(
+    out: &Path,
+    sample: &str,
+    family: &str,
+    sco: &exon_recovery::ScoSequence,
+) -> io::Result<()> {
+    let dir = out.join("sco_copy_qc");
+    fs::create_dir_all(&dir)?;
+    let mut w = BufWriter::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{family}.tsv")))?,
+    );
+    if w.get_ref().metadata()?.len() == 0 {
+        write!(w,"sample\tfamily\tgroup_count\taa_0\tgroups_and_codons\tselected_group\tmargin\tadded_nt\tproposed_group\tchosen_starts\trival_starts\tnearby_rival\tcontext_veto")?;
+        if sco.copy_path.guide.is_some() {
+            write!(w, "\tconsensus_aa\tsupporting_sources\tmapped_sources")?;
+        }
+        writeln!(w)?;
+    }
+    let p = &sco.copy_path;
+    let prefix = format!("{sample}\t{family}\t{}", p.groups.len());
+    if p.sites.is_empty() {
+        write!(w, "{prefix}\t.\t.\t.\t0\t0\t.\t0\t0\t0\t0")?;
+        if p.guide.is_some() {
+            write!(w, "\t.\t0\t0")?;
+        }
+        writeln!(w)?;
+    }
+    for h in &p.sites {
+        let groups = h
+            .choices
+            .iter()
+            .map(|(g, c)| {
+                format!(
+                    "{}:{}:{}",
+                    g,
+                    p.groups[*g].join(","),
+                    std::str::from_utf8(c).unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        let proposal = h.proposed.map_or_else(|| ".".to_owned(), |g| g.to_string());
+        let winner = h.winner.map_or_else(|| ".".to_owned(), |g| g.to_string());
+        write!(
+            w,
+            "{prefix}\t{}\t{groups}\t{winner}\t{}\t{}\t{proposal}\t{}\t{}\t{}\t{}",
+            h.pos,
+            h.margin,
+            h.added,
+            h.support[0],
+            h.support[1],
+            u8::from(h.nearby_rival),
+            u8::from(h.context_veto)
+        )?;
+        if let Some(g) = &p.guide {
+            let (support, total) = g.counts[h.pos];
+            write!(
+                w,
+                "\t{}\t{support}\t{total}",
+                g.consensus.as_bytes()[h.pos] as char
+            )?;
+        }
+        writeln!(w)?;
+    }
+    w.flush()
+}
+
+fn write_rescue(
+    out: &Path,
+    sample: &str,
+    family: &str,
+    had_candidate: bool,
+    r: &gm2_tools::gene_annotation::read_rescue::Report,
+    sco: &exon_recovery::ScoSequence,
+) -> io::Result<()> {
+    const RESCUE_HEADER: &str = "sample family_id had_candidate status pairs recruited_pairs branch_tiles start_0 end_0 added_nt min_starts method dna";
+    const SCORE_HEADER: &str =
+        "sample family_id candidate called_codons reference_matches risk_codons score";
+    for (folder, header) in [
+        ("read_rescue", RESCUE_HEADER),
+        ("candidate_scores", SCORE_HEADER),
+    ] {
+        let dir = out.join(folder);
+        fs::create_dir_all(&dir)?;
+        let mut w = BufWriter::new(
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("{family}.tsv")))?,
+        );
+        if w.get_ref().metadata()?.len() == 0 {
+            writeln!(w, "{}", header.replace(' ', "\t"))?;
+        }
+        if folder == "candidate_scores" {
+            for (id, c) in &sco.paralog_conflicts.scores {
+                writeln!(
+                    w,
+                    "{sample}\t{family}\t{id}\t{}\t{}\t{}\t{:.2}",
+                    c.called, c.matches, c.disputed, c.score
+                )?;
+            }
+        } else {
+            let state = if !r.available {
+                "no_reads"
+            } else if r.contigs.is_empty() {
+                "no_addition"
+            } else {
+                "added"
+            };
+            let prefix = format!(
+                "{sample}\t{family}\t{}\t{state}\t{}\t{}\t{}",
+                u8::from(had_candidate),
+                r.pairs,
+                r.recruited,
+                r.rejected_branches
+            );
+            if r.contigs.is_empty() {
+                writeln!(w, "{prefix}\t.\t.\t0\t0\t.\t.")?;
+            }
+            for c in &r.contigs {
+                let method = c.extension.unwrap_or(if c.short {
+                    "short_consensus"
+                } else {
+                    "local_assembly"
+                });
+                writeln!(
+                    w,
+                    "{prefix}\t{}\t{}\t{}\t{}\t{method}\t{}",
+                    c.start,
+                    c.start + c.dna.len(),
+                    c.added,
+                    c.min_starts,
+                    c.dna
+                )?;
+            }
+        }
+        w.flush()?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_evidence(
     out: &Path,
     family: &str,
     sample: &str,
     recovered: &exon_recovery::ScoSequence,
 ) -> io::Result<()> {
+    let qc_dir = out.join("sco_qc");
+    fs::create_dir_all(&qc_dir)?;
+    let mut qc = BufWriter::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(qc_dir.join(format!("{family}.tsv")))?,
+    );
+    if qc.get_ref().metadata()?.len() == 0 {
+        writeln!(qc,"sample\tfamily_id\tbackbone\tmsa_mode\tref_groups\tcomparable_pairs\tflagged_pairs\tall_differing_aa_0\tstatus\tcandidate_a\tcandidate_b\tstart_aa_0\tend_aa_0\tshared_codons\tnt_differences\taa_differences\tdiffering_aa_0")?;
+    }
+    let mode = if recovered.msa_supplied {
+        "supplied"
+    } else {
+        "star"
+    };
+    let prefix = format!(
+        "{sample}\t{family}\t{}\t{mode}\t{}",
+        recovered.reference, recovered.msa_groups
+    );
+    let flags = &recovered.paralog_conflicts;
+    let all = flags
+        .positions
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let prefix = format!(
+        "{prefix}\t{}\t{}\t{all}",
+        flags.comparable_pairs, flags.flagged_pairs
+    );
+    if flags.examples.is_empty() {
+        let status = if flags.comparable_pairs == 0 {
+            "no_comparable_pair"
+        } else {
+            "no_flag"
+        };
+        writeln!(qc, "{prefix}\t{status}\t.\t.\t.\t.\t.\t.\t.\t.")?;
+    }
+    for c in &flags.examples {
+        let coords = c
+            .aa_differences
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        writeln!(
+            qc,
+            "{prefix}\tpossible_paralog\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{coords}",
+            c.first,
+            c.second,
+            c.start,
+            c.end,
+            c.shared,
+            c.nt_differences,
+            c.aa_differences.len()
+        )?;
+    }
+    qc.flush()?;
+    if !recovered.local_fragments.is_empty() {
+        let dir = out.join("exon_fragments");
+        fs::create_dir_all(&dir)?;
+        let mut audit = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join(format!("{family}.tsv")))?;
+        if audit.metadata()?.len() == 0 {
+            writeln!(audit, "sample\tfamily_id\tfragment\tcandidate\tstrand\tsource_start_0\tsource_end_0\tprotein_reference\tstart_aa_0\tend_aa_0\tconflict_nt\tmethod\tleft_anchor_aa\tright_anchor_aa\tsupport_id")?;
+        }
+        let fasta = dir.join(format!("{family}.fasta"));
+        let mut records = Vec::new();
+        for (number, hit) in recovered.local_fragments.iter().enumerate() {
+            let id = format!("local_{}", number + 1);
+            let masked = recovered.sequence[hit.target.start * 3..hit.target.end * 3]
+                .matches('N')
+                .count();
+            writeln!(
+                audit,
+                "{sample}\t{family}\t{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{masked}\t{}\t{}\t{}\t{}",
+                hit.candidate,
+                hit.strand.as_char(),
+                hit.source.start,
+                hit.source.end,
+                recovered.reference,
+                hit.target.start,
+                hit.target.end,
+                hit.method,
+                hit.left_anchor_aa,
+                hit.right_anchor_aa,
+                hit.support_id.as_deref().unwrap_or("")
+            )?;
+            records.push((
+                format!("{sample}|{family}|{id} status=local_coding_evidence"),
+                hit.dna.as_str(),
+            ));
+        }
+        append_fasta_records(&fasta, records)?;
+    }
     let directory = out.join("sco_masks");
     fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{family}.tsv"));
@@ -574,13 +1117,14 @@ mod tests {
         fs::write(cached.join("sco/fam.fasta"), ">old\nNNN\n").unwrap();
         fs::write(
             cached.join("manifest/derived_proteins/fam.faa"),
-            ">p1\nAAAAAAAAAA\n>p2\nAAAAAAAAAA\n",
+            // Each partial peptide must have one position on the backbone.
+            ">p1\nAAAAGGGGGG\n>p2\nAAAAGGGGGG\n",
         )
         .unwrap();
         let mut ids =
             String::from("sample\tfamily_id\tinternal_candidate\tcandidate\tsequence_length\n");
         for (sample, protein, start, end) in [("A", "p1", 0, 4), ("B", "p2", 4, 10)] {
-            let dna = "GCT".repeat(end - start);
+            let dna = if start == 0 { "GCT" } else { "GGT" }.repeat(end - start);
             fs::create_dir_all(input.join(format!("samples/{sample}/candidates"))).unwrap();
             fs::write(
                 input.join(format!("samples/{sample}/candidates/fam.fasta")),
@@ -616,7 +1160,7 @@ mod tests {
                 None,
                 None,
                 ModelConfig::default(),
-                None,
+                ReadInputs::default(),
             )
         };
         super::super::replay_guard::seal(&cached, &input).unwrap();
@@ -637,9 +1181,9 @@ mod tests {
                 cached.join(key)
             };
             let original = fs::read(&path).unwrap();
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
             let mut changed = original.clone();
-            let position = changed.len() - 2;
-            changed[position] ^= 1;
+            changed.push(b'X');
             fs::write(&path, changed).unwrap();
             assert!(replay(&protected)
                 .unwrap_err()
@@ -647,6 +1191,12 @@ mod tests {
                 .contains("changed SCO cache input"));
             assert!(!protected.exists());
             fs::write(&path, original).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
         }
         replay(&protected).unwrap();
         assert!(replay(&protected).is_err());
@@ -688,7 +1238,7 @@ mod tests {
                 .iter()
                 .all(|(h, s)| h.contains("reference=p2") && s.len() == 30));
             assert_eq!(fasta[0].1, format!("{}{}", "GCT".repeat(4), "N".repeat(18)));
-            assert_eq!(fasta[1].1, format!("{}{}", "N".repeat(12), "GCT".repeat(6)));
+            assert_eq!(fasta[1].1, format!("{}{}", "N".repeat(12), "GGT".repeat(6)));
         }
         assert_eq!(
             fs::read(root.join("recovery1/manifest/sco_recovery.tsv")).unwrap(),
@@ -703,7 +1253,10 @@ mod tests {
             None,
             None,
             ModelConfig::default(),
-            Some(&root),
+            ReadInputs {
+                audit: Some(&root),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(
@@ -716,6 +1269,41 @@ mod tests {
             assert_eq!(text.lines().count(), 3);
             assert!(text.contains("reads_available"));
             assert!(text.contains("false\t0\t.\t0\t0"));
+        }
+        // Each sample gets one row, even with an empty read pool. The
+        // direct-model control must not append a second QC record.
+        let pools = root.join("pools");
+        for sample in ["A", "B"] {
+            fs::create_dir_all(pools.join(sample).join("filtered_pe")).unwrap();
+        }
+        for mode in [Mode::P3a, Mode::P3] {
+            let dest = root.join(if mode == Mode::P3a {
+                "path_only"
+            } else {
+                "adaptive"
+            });
+            super::super::replay_guard::replay(
+                &cached,
+                &input,
+                &dest,
+                2,
+                None,
+                None,
+                ModelConfig::default(),
+                ReadInputs {
+                    mode,
+                    rescue: Some(&pools),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let qc = fs::read_to_string(dest.join("sco_copy_qc/fam.tsv")).unwrap();
+            assert_eq!(qc.lines().count(), 3);
+            assert!(qc.lines().all(|row| row.split('\t').count() == 13));
+            assert_eq!(
+                fs::read(dest.join("sco/fam.fasta")).unwrap(),
+                fs::read(root.join("recovery1/sco/fam.fasta")).unwrap()
+            );
         }
         let frozen = root.join("frozen.tsv");
         fs::write(&frozen, "family_id\tprotein_reference\nfam\tp1\n").unwrap();

@@ -61,6 +61,12 @@ pub struct ScoSequence {
     pub reference_selection: &'static str,
     pub maps: BTreeMap<String, super::protein_projection::ResidueMap>,
     pub mask_intervals: Vec<MaskInterval>,
+    pub copy_path: super::copy_path::Plan,
+    pub paralog_conflicts: super::paralog::Screen,
+    pub msa_groups: usize,
+    pub msa_supplied: bool,
+    pub local_fragments: Vec<super::local_exons::Fragment>,
+    pub(super) read_codons: Vec<usize>,
     ignored_terminal_sources: BTreeSet<(String, String, String, super::Interval)>,
     terminal_stop: [u8; 3],
 }
@@ -74,7 +80,7 @@ impl ScoSequence {
         for model in models.iter().filter(|m| {
             m.protein_id == self.reference
                 && m.query_interval_aa.end == end
-                && eligible(m)
+                && projectable(m)
                 && !self.ignored_terminal_sources.contains(&(
                     m.candidate_id.clone(),
                     m.protein_id.clone(),
@@ -139,7 +145,7 @@ pub fn reconstruct(
     let mut unmappable_models = 0;
     for model in models
         .iter()
-        .filter(|m| &m.protein_id == reference && eligible(m))
+        .filter(|m| &m.protein_id == reference && projectable(m))
     {
         let Some(offsets) = &model.query_cds_offsets else {
             unmappable_models += 1;
@@ -200,6 +206,12 @@ pub fn reconstruct(
         reference_selection: "legacy_explicit_reference",
         maps: BTreeMap::new(),
         mask_intervals,
+        local_fragments: Vec::new(),
+        read_codons: Vec::new(),
+        copy_path: Default::default(),
+        paralog_conflicts: Default::default(),
+        msa_groups: 0,
+        msa_supplied: false,
         ignored_terminal_sources: BTreeSet::new(),
         terminal_stop: [0; 3],
     })
@@ -237,7 +249,7 @@ pub fn choose_reference<'a>(
     lengths.sort_unstable();
     let median = lengths[lengths.len() / 2].max(1);
     let mut evidence: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
-    for model in models.into_iter().filter(|m| eligible(m)) {
+    for model in models.into_iter().filter(|m| projectable(m)) {
         let Some(protein) = proteins.get(&model.protein_id) else {
             continue;
         };
@@ -295,7 +307,7 @@ pub fn choose_reference<'a>(
     ))
 }
 
-fn codon_coordinates(model: &GeneModel, offset: usize) -> Option<[usize; 3]> {
+pub(super) fn codon_coordinates(model: &GeneModel, offset: usize) -> Option<[usize; 3]> {
     let mut result = [0; 3];
     for (base, slot) in result.iter_mut().enumerate() {
         let mut position = offset
@@ -362,7 +374,7 @@ fn dominated_placements(
             .collect()
     };
     let mut groups: BTreeMap<(&str, super::Strand), Vec<usize>> = BTreeMap::new();
-    for (i, m) in models.iter().enumerate().filter(|(_, m)| eligible(m)) {
+    for (i, m) in models.iter().enumerate().filter(|(_, m)| projectable(m)) {
         let (id, strand, _) = equivalence.map(&m.candidate_id, m.strand, [0; 3]);
         groups.entry((id, strand)).or_default().push(i);
     }
@@ -489,15 +501,268 @@ pub fn reconstruct_with_candidates(
     requested: Option<&str>,
     candidates: &BTreeMap<String, String>,
 ) -> Result<ScoSequence, String> {
+    reconstruct_with_alignment(models, proteins, requested, candidates, None)
+}
+
+/// The primary output always keeps the chosen backbone's coordinates.
+pub fn reconstruct_with_alignment(
+    models: &[GeneModel],
+    proteins: &BTreeMap<String, String>,
+    requested: Option<&str>,
+    candidates: &BTreeMap<String, String>,
+    aligned: Option<&BTreeMap<String, String>>,
+) -> Result<ScoSequence, String> {
+    reconstruct_with_path(models, proteins, requested, candidates, aligned, false)
+}
+
+pub fn reconstruct_with_path(
+    models: &[GeneModel],
+    proteins: &BTreeMap<String, String>,
+    requested: Option<&str>,
+    candidates: &BTreeMap<String, String>,
+    aligned: Option<&BTreeMap<String, String>>,
+    copy_aware: bool,
+) -> Result<ScoSequence, String> {
+    reconstruct_checked(
+        models, proteins, requested, candidates, aligned, copy_aware, false,
+    )
+}
+
+/// Cross-check competitive paths without moving the primary coding coordinates.
+pub fn reconstruct_checked(
+    models: &[GeneModel],
+    proteins: &BTreeMap<String, String>,
+    requested: Option<&str>,
+    candidates: &BTreeMap<String, String>,
+    aligned: Option<&BTreeMap<String, String>>,
+    copy_aware: bool,
+    cross_check: bool,
+) -> Result<ScoSequence, String> {
     let (reference, selection) = choose_reference(models, proteins, requested)?;
     let backbone = &proteins[&reference];
     let mut maps = BTreeMap::new();
-    for model in models.iter().filter(|m| eligible(m)) {
-        if let Some(source) = proteins.get(&model.protein_id) {
-            maps.entry(model.protein_id.clone())
-                .or_insert_with(|| super::protein_projection::map(source, backbone));
+    let mut bridges = BTreeMap::new();
+    let mut columns = BTreeMap::new();
+    let needed: BTreeSet<_> = models
+        .iter()
+        .filter(|m| projectable(m))
+        .map(|m| m.protein_id.as_str())
+        .collect();
+    for (id, source) in proteins {
+        let used = needed.contains(id.as_str());
+        if !cross_check && !used && (proteins.len() < 2 || candidates.is_empty()) {
+            continue;
+        }
+        let mut spans = Vec::new();
+        let mut row = Vec::new();
+        let map = super::protein_projection::map_columns(source, backbone, &mut spans, &mut row);
+        if !row.is_empty() {
+            columns.insert(id.clone(), row);
+        }
+        if used {
+            maps.insert(id.clone(), map);
+            if !spans.is_empty() {
+                bridges.insert(id.clone(), spans);
+            }
         }
     }
+    let mut profile = super::secondary::Profile::build(proteins, &reference, columns, aligned)?;
+    if cross_check {
+        profile.guide = Some(super::reference_check::Guide::build(
+            proteins, &reference, &profile,
+        ));
+    }
+    Ok(project(
+        models,
+        candidates,
+        reference,
+        selection,
+        backbone,
+        maps,
+        Supplement::Primary(bridges, profile, copy_aware || cross_check),
+    ))
+}
+
+/// Each supplied protein alignment column corresponds to one triplet. Keep
+/// insertions relative to the default backbone, but never impute a sample
+/// base from an aligned reference. Local hits retain their original placement.
+pub fn aligned_sequence(
+    models: &[GeneModel],
+    candidates: &BTreeMap<String, String>,
+    aligned: &BTreeMap<String, String>,
+    primary: &ScoSequence,
+) -> Result<String, String> {
+    let backbone = aligned
+        .get(&primary.reference)
+        .ok_or("missing aligned backbone")?;
+    let mut maps = BTreeMap::new();
+    for (id, row) in aligned {
+        if row.len() != backbone.len() || !row.is_ascii() {
+            return Err("inconsistent protein alignment".into());
+        }
+        let positions = row
+            .bytes()
+            .enumerate()
+            .filter(|(_, b)| *b != b'-')
+            .map(|(i, _)| Some(i))
+            .collect();
+        maps.insert(
+            id.clone(),
+            super::protein_projection::ResidueMap {
+                positions,
+                cost: None,
+                status: "supplied_alignment",
+            },
+        );
+    }
+    Ok(project(
+        models,
+        candidates,
+        primary.reference.clone(),
+        "supplied_alignment",
+        backbone,
+        maps,
+        Supplement::Aligned(primary),
+    )
+    .sequence)
+}
+
+// A projected span and both anchors must occur consecutively in a single
+// real exon. The reference validates coordinates but never provides DNA.
+fn project_bridge(
+    m: &GeneModel,
+    span: &super::protein_projection::Bridge,
+    backbone: &[u8],
+    dna: &str,
+) -> Option<super::local_exons::Fragment> {
+    use super::{protein_projection::FLANK, Interval, Strand};
+    let first = span.start - FLANK;
+    let n = span.end - span.start;
+    let i = first.checked_sub(m.query_interval_aa.start)?;
+    let offsets = m.query_cds_offsets.as_ref()?.get(i..i + n + 2 * FLANK)?;
+    let start = offsets[0]?;
+    if !offsets
+        .iter()
+        .enumerate()
+        .all(|(k, p)| *p == Some(start + 3 * k))
+    {
+        return None;
+    }
+    let left = codon_coordinates(m, start)?[0];
+    let right = codon_coordinates(m, start + 3 * (offsets.len() - 1))?[2];
+    if left.abs_diff(right) + 1 != 3 * offsets.len() {
+        return None;
+    }
+    let source = Interval {
+        start: left.min(right) + 3 * FLANK,
+        end: left.max(right) + 1 - 3 * FLANK,
+    };
+    let target = Interval {
+        start: span.target,
+        end: span.target + n,
+    };
+    let seq = m.cds.get(start..start + offsets.len() * 3)?;
+    let raw = dna.get(left.min(right)..=left.max(right))?;
+    if !(match m.strand {
+        Strand::Forward => raw == seq,
+        Strand::Reverse => super::reverse_complement(raw) == seq,
+    }) {
+        return None;
+    }
+    for (k, c) in seq.as_bytes().chunks_exact(3).enumerate() {
+        let aa = super::codon_aa(c) as u8;
+        if aa != backbone[span.target - FLANK + k]
+            && (!(FLANK..FLANK + n).contains(&k) || aa != span.residues[k - FLANK])
+        {
+            return None;
+        }
+    }
+    Some(super::local_exons::Fragment {
+        candidate: m.candidate_id.clone(),
+        strand: m.strand,
+        source,
+        target,
+        dna: seq[FLANK * 3..(FLANK + n) * 3].to_owned(),
+        method: "projection_bridge",
+        left_anchor_aa: FLANK,
+        right_anchor_aa: FLANK,
+        support_id: Some(m.protein_id.clone()),
+    })
+}
+
+fn accepted_bridges(
+    mut hits: Vec<super::local_exons::Fragment>,
+    bases: &[u8],
+) -> Vec<super::local_exons::Fragment> {
+    use super::protein_projection::FLANK;
+    hits.retain(|h| {
+        let (a, b) = (h.target.start * 3, h.target.end * 3);
+        bases[a..b].iter().all(|&x| x == 0)
+            && bases[a - 3 * FLANK..a]
+                .iter()
+                .chain(&bases[b..b + 3 * FLANK])
+                .all(|x| x.is_power_of_two() && *x < 16)
+    });
+    unique_fragments(hits)
+}
+
+pub(super) fn unique_fragments(
+    mut hits: Vec<super::local_exons::Fragment>,
+) -> Vec<super::local_exons::Fragment> {
+    hits.sort_by(|a, b| {
+        (&a.candidate, a.source, a.strand, a.target, &a.support_id).cmp(&(
+            &b.candidate,
+            b.source,
+            b.strand,
+            b.target,
+            &b.support_id,
+        ))
+    });
+    hits.dedup_by(|a, b| {
+        a.candidate == b.candidate
+            && a.source == b.source
+            && a.strand == b.strand
+            && a.target == b.target
+    });
+    let mut keep = Vec::new();
+    let mut iter = hits.into_iter().peekable();
+    while let Some(h) = iter.next() {
+        let mut end = h.source.end;
+        let mut ambiguous = false;
+        while let Some(next) = iter.next_if(|n| n.candidate == h.candidate && n.source.start < end)
+        {
+            end = end.max(next.source.end);
+            ambiguous = true;
+        }
+        if !ambiguous {
+            keep.push(h);
+        }
+    }
+    keep
+}
+
+enum Supplement<'a> {
+    Primary(
+        BTreeMap<String, Vec<super::protein_projection::Bridge>>,
+        super::secondary::Profile,
+        bool,
+    ),
+    Aligned(&'a ScoSequence),
+}
+
+fn project(
+    models: &[GeneModel],
+    candidates: &BTreeMap<String, String>,
+    reference: String,
+    selection: &'static str,
+    backbone: &str,
+    maps: BTreeMap<String, super::protein_projection::ResidueMap>,
+    supplement: Supplement<'_>,
+) -> ScoSequence {
+    let prior_fragments = match &supplement {
+        Supplement::Aligned(f) => Some(*f),
+        Supplement::Primary(..) => None,
+    };
     let equivalence = super::contig_equivalence::Equivalence::new(models, candidates);
     let dominated = dominated_placements(models, &maps, &equivalence);
     let mut bases = vec![0u8; backbone.len() * 3];
@@ -511,7 +776,7 @@ pub fn reconstruct_with_candidates(
     for (_, model) in models
         .iter()
         .enumerate()
-        .filter(|(i, m)| eligible(m) && !dominated.contains(i))
+        .filter(|(i, m)| projectable(m) && !dominated.contains(i))
     {
         let Some(map) = maps.get(&model.protein_id) else {
             unmappable_models += 1;
@@ -563,7 +828,7 @@ pub fn reconstruct_with_candidates(
         } else {
             unmappable_models += 1;
         }
-        if model.query_interval_aa.end == map.positions.len() {
+        if prior_fragments.is_none() && model.query_interval_aa.end == map.positions.len() {
             if let Some(stop) = adjacent_terminal_stop(model, map, backbone, candidates) {
                 for (slot, base) in terminal_stop.iter_mut().zip(stop) {
                     *slot |= match base {
@@ -594,8 +859,82 @@ pub fn reconstruct_with_candidates(
             }
         }
     }
+    let mut additions = Vec::new();
+    let mut msa_hits = Vec::new();
+    if let Supplement::Primary(bridges, profile, _) = &supplement {
+        for (idx, model) in models.iter().enumerate() {
+            if dominated.contains(&idx)
+                || !projectable(model)
+                || model
+                    .query_cds_offsets
+                    .as_ref()
+                    .is_none_or(|v| v.len() != model.query_interval_aa.len())
+            {
+                continue;
+            }
+            let Some(dna) = candidates.get(&model.candidate_id) else {
+                continue;
+            };
+            if let Some(map) = maps.get(&model.protein_id) {
+                profile.project(model, &map.positions, dna, &mut msa_hits);
+            }
+            let Some(spans) = bridges.get(&model.protein_id) else {
+                continue;
+            };
+            for span in spans {
+                if let Some(h) = project_bridge(model, span, backbone.as_bytes(), dna) {
+                    let reused = (h.source.start..h.source.end).step_by(3).any(|p| {
+                        let xyz = match h.strand {
+                            super::Strand::Forward => [p, p + 1, p + 2],
+                            super::Strand::Reverse => [p + 2, p + 1, p],
+                        };
+                        observations.contains_key(&(h.candidate.as_str(), h.strand, xyz))
+                    });
+                    if !reused {
+                        additions.push(h);
+                    }
+                }
+            }
+        }
+    }
+    msa_hits.retain(|h| {
+        let p = h.source.start;
+        let xyz = if h.strand == super::Strand::Forward {
+            [p, p + 1, p + 2]
+        } else {
+            [p + 2, p + 1, p]
+        };
+        !observations.contains_key(&(h.candidate.as_str(), h.strand, xyz))
+    });
+    let mut calls = super::paralog::Calls::default();
+    let mut copy_path = if let Supplement::Primary(_, profile, true) = &supplement {
+        for (&(id, strand, coords), (targets, codon)) in &observations {
+            if targets.len() == 1 {
+                calls.add(
+                    equivalence.map(id, strand, coords).0,
+                    *targets.first().unwrap(),
+                    *codon,
+                );
+            }
+        }
+        super::copy_path::plan(
+            &calls,
+            profile
+                .guide
+                .as_ref()
+                .map_or(backbone, |g| g.consensus.as_str()),
+        )
+    } else {
+        Default::default()
+    };
     let mut coordinate_conflict_codons = 0;
-    for (_, (targets, codon)) in observations {
+    let mut placements = super::joint_recovery::Placements::default();
+    for ((id, strand, coords), (targets, codon)) in observations {
+        if prior_fragments.is_none() && targets.len() == 1 {
+            let target = *targets.first().unwrap();
+            placements.record(id, strand, coords, target);
+            calls.add(equivalence.map(id, strand, coords).0, target, codon);
+        }
         if targets.len() > 1 {
             coordinate_conflict_codons += 1;
         }
@@ -605,6 +944,99 @@ pub fn reconstruct_with_candidates(
             }
         }
     }
+    let local_fragments = if let Some(primary) = prior_fragments {
+        let mut extra = vec![0u8; bases.len()];
+        for hit in &primary.local_fragments {
+            for (i, codon) in hit.dna.as_bytes().chunks_exact(3).enumerate() {
+                let Some(&Some(target)) = maps[&reference].positions.get(hit.target.start + i)
+                else {
+                    continue;
+                };
+                if bases[3 * target..3 * target + 3] != [0; 3] {
+                    continue;
+                }
+                super::local_exons::add_bases(&mut extra[3 * target..3 * target + 3], codon);
+            }
+        }
+        for &q in &primary.read_codons {
+            let Some(&Some(t)) = maps[&reference].positions.get(q) else {
+                continue;
+            };
+            if bases[3 * t..3 * t + 3] == [0; 3] && extra[3 * t..3 * t + 3] == [0; 3] {
+                super::local_exons::add_bases(
+                    &mut extra[3 * t..3 * t + 3],
+                    &primary.sequence.as_bytes()[3 * q..3 * q + 3],
+                );
+            }
+        }
+        for h in primary.copy_path.sites.iter().filter(|h| h.added > 0) {
+            let Some(&Some(t)) = maps[&reference].positions.get(h.pos) else {
+                continue;
+            };
+            let mut chosen = [0; 3];
+            super::local_exons::add_bases(
+                &mut chosen,
+                &primary.sequence.as_bytes()[3 * h.pos..3 * h.pos + 3],
+            );
+            let dst = &mut bases[3 * t..3 * t + 3];
+            if dst
+                .iter()
+                .zip(chosen)
+                .all(|(&b, c)| b & 16 == 0 && b & c != 0)
+            {
+                dst.copy_from_slice(&chosen);
+            }
+        }
+        for (b, x) in bases.iter_mut().zip(extra) {
+            *b |= x;
+        }
+        Vec::new()
+    } else {
+        let mut fragments = super::local_exons::recover(backbone, models, candidates, &mut bases);
+        // The two passes both read the pre-extension mask. Neither one can
+        // create evidence for the other or overwrite a primary call.
+        let extra = accepted_bridges(additions, &bases);
+        super::joint_recovery::extend(
+            backbone,
+            models,
+            candidates,
+            placements,
+            &mut bases,
+            &mut fragments,
+        );
+        for h in extra {
+            super::local_exons::add_bases(
+                &mut bases[h.target.start * 3..h.target.end * 3],
+                h.dna.as_bytes(),
+            );
+            fragments.push(h);
+        }
+        if let Supplement::Primary(_, profile, _) = &supplement {
+            let mut secondary = super::local_exons::short_exons(
+                backbone, models, candidates, profile, &bases, &fragments,
+            );
+            secondary.extend(super::secondary::filter(msa_hits, &bases, candidates));
+            for h in secondary {
+                super::local_exons::add_bases(
+                    &mut bases[h.target.start * 3..h.target.end * 3],
+                    h.dna.as_bytes(),
+                );
+                fragments.push(h);
+            }
+        }
+        fragments
+    };
+    for h in &local_fragments {
+        calls.fragment(equivalence.map(&h.candidate, h.strand, [0; 3]).0, h);
+    }
+    let paralog_conflicts = calls.detect(backbone);
+    let (msa_groups, msa_supplied) = match supplement {
+        Supplement::Primary(_, p, _) => {
+            copy_path.guide = p.guide;
+            (p.groups, p.supplied)
+        }
+        Supplement::Aligned(_) => (0, true),
+    };
     let missing_nt = bases.iter().filter(|&&x| x == 0).count();
     let conflict_nt = bases
         .iter()
@@ -621,7 +1053,7 @@ pub fn reconstruct_with_candidates(
             _ => 'N',
         })
         .collect();
-    Ok(ScoSequence {
+    ScoSequence {
         reference,
         sequence,
         missing_nt,
@@ -631,6 +1063,12 @@ pub fn reconstruct_with_candidates(
         cross_reference_models,
         coordinate_conflict_codons,
         dominated_models: dominated.len(),
+        local_fragments,
+        read_codons: Vec::new(),
+        copy_path,
+        paralog_conflicts,
+        msa_groups,
+        msa_supplied,
         reference_selection: selection,
         maps,
         mask_intervals,
@@ -647,7 +1085,11 @@ pub fn reconstruct_with_candidates(
             })
             .collect(),
         terminal_stop,
-    })
+    }
+}
+
+fn projectable(m: &GeneModel) -> bool {
+    eligible(m) && !m.qc_flags.iter().any(|f| f == "ambiguous_peptide_position")
 }
 
 pub fn eligible(model: &GeneModel) -> bool {
@@ -1155,5 +1597,189 @@ mod tests {
         result.append_terminal_stop(&[m]);
         assert_eq!(result.sequence, format!("{}TAA", "GCT".repeat(4)));
         assert_eq!(result.missing_nt, 0);
+    }
+    const SAMPLE: &str = "ATGGCTGAATTTGGTTGGAAACCTGTTACTTATTTACAAGATTCTAATTGTATTCGTCAT";
+    const QUERY: &str = "MAEFGWKPVTYLQDSNCIRH";
+
+    #[test]
+    fn joint_extension_needs_a_unique_overlap_on_a_different_candidate() {
+        for rev in [false, true] {
+            let orient = |dna: &str| {
+                if rev {
+                    reverse_complement(dna)
+                } else {
+                    dna.to_owned()
+                }
+            };
+            let cdna = orient(&SAMPLE[..48]);
+            let m = model(QUERY, &cdna, "M 16 48", 0, 16, rev);
+            let refs = BTreeMap::from([("p".into(), QUERY.to_string())]);
+            let extension = orient(&SAMPLE[27..]);
+            let run = |extra: String| {
+                let candidates = BTreeMap::from([("c".into(), cdna.clone()), ("d".into(), extra)]);
+                reconstruct_with_candidates(std::slice::from_ref(&m), &refs, Some("p"), &candidates)
+                    .unwrap()
+            };
+            let r = run(extension.clone());
+            assert_eq!(r.sequence, SAMPLE);
+            let h = &r.local_fragments[0];
+            assert_eq!(h.method, "joint_overlap");
+            assert_eq!(h.candidate, "d");
+            assert_eq!(h.support_id.as_deref(), Some("c"));
+            assert_eq!(h.dna, &SAMPLE[48..]);
+            assert_eq!(h.source.start, if rev { 0 } else { 21 });
+            for extra in [format!("{extension}NNNN{extension}"), orient(&SAMPLE[30..])] {
+                let r = run(extra);
+                assert_eq!(r.missing_nt, 12);
+                assert!(r.local_fragments.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn joint_alternatives_mask_only_the_disputed_nucleotide() {
+        let m = model(QUERY, &SAMPLE[..48], "M 16 48", 0, 16, false);
+        let refs = BTreeMap::from([("p".into(), QUERY.to_string())]);
+        let seqs = BTreeMap::from([
+            ("c".into(), SAMPLE[..48].to_owned()),
+            ("a".into(), SAMPLE[27..].to_owned()),
+            ("b".into(), SAMPLE[27..].replace("TGTA", "TGCA")),
+        ]);
+        let r = reconstruct_with_candidates(&[m], &refs, None, &seqs).unwrap();
+        assert_eq!(r.conflict_nt, 1);
+        assert_eq!(r.sequence, SAMPLE.replace("TGTA", "TGNA"));
+        assert_eq!(r.local_fragments.len(), 2);
+    }
+
+    #[test]
+    fn bridge_maps_unique_substitutions_on_both_strands_without_imputing_the_reference() {
+        let refs = BTreeMap::from([
+            ("p".into(), QUERY.to_string()),
+            ("back".into(), "MAEFGWKPWWWLQDSNCIRH".into()),
+        ]);
+        for reverse in [false, true] {
+            let raw = if reverse {
+                reverse_complement(SAMPLE)
+            } else {
+                SAMPLE.to_owned()
+            };
+            let m = model(QUERY, &raw, "M 20 60", 0, 20, reverse);
+            let candidates = BTreeMap::from([("c".into(), raw)]);
+            let r = reconstruct_with_candidates(&[m], &refs, Some("back"), &candidates).unwrap();
+            assert_eq!(r.sequence, SAMPLE);
+            let h = &r.local_fragments[0];
+            assert_eq!(h.method, "projection_bridge");
+            assert_eq!(h.support_id.as_deref(), Some("p"));
+            assert_eq!(h.dna, &SAMPLE[h.target.start * 3..h.target.end * 3]);
+            assert_eq!(r.maps["p"].positions[9], None);
+        }
+    }
+    #[test]
+    fn consensus_on_three_references_restores_observed_codons_not_backbone_dna() {
+        let mut refs = BTreeMap::from([
+            ("p".into(), QUERY.into()),
+            ("s2".into(), QUERY.into()),
+            ("s3".into(), QUERY.into()),
+            ("ref".into(), "MAEFGWAPVAYLADSNCIRH".into()),
+        ]);
+        for rev in [false, true] {
+            let raw = if rev {
+                reverse_complement(SAMPLE)
+            } else {
+                SAMPLE.to_owned()
+            };
+            let m = model(QUERY, &raw, "M 20 60", 0, 20, rev);
+            let dna = BTreeMap::from([("c".into(), raw)]);
+            let run = |refs: &BTreeMap<String, String>, msa: Option<&BTreeMap<String, String>>| {
+                reconstruct_with_alignment(std::slice::from_ref(&m), refs, Some("ref"), &dna, msa)
+                    .unwrap()
+            };
+            let star = run(&refs, None);
+            assert_eq!(star.msa_groups, 4);
+            assert_eq!(&star.sequence[27..30], &SAMPLE[27..30]);
+            assert!(star.local_fragments.iter().any(|h| h.method == "msa_star"));
+            assert_eq!(star.sequence, SAMPLE);
+            let mut rows: BTreeMap<_, _> = refs
+                .iter()
+                .map(|(k, v)| (k.clone(), format!("{v}-")))
+                .collect();
+            let aligned = run(&refs, Some(&rows));
+            assert!(aligned.msa_supplied);
+            assert_eq!(star.sequence, aligned.sequence);
+            rows.insert("s3".into(), format!("-{QUERY}"));
+            assert_eq!(&run(&refs, Some(&rows)).sequence[27..30], "NNN");
+            let s = refs.remove("s3").unwrap();
+            assert_eq!(&run(&refs, None).sequence[27..30], "NNN");
+            refs.insert("s3".into(), s);
+        }
+    }
+    #[test]
+    fn short_rescue_requires_splice_evidence_unique_sequence_and_reference_support() {
+        let refs = BTreeMap::from([
+            ("p".into(), QUERY.to_string()),
+            ("s".into(), QUERY.to_string()),
+        ]);
+        let call = |raw: String, refs: &BTreeMap<String, String>| {
+            reconstruct_with_candidates(&[], refs, None, &BTreeMap::from([("a".into(), raw)]))
+                .unwrap()
+        };
+        for n in 6..=9 {
+            let coding = &SAMPLE[..3 * n];
+            let raw = format!("AG{coding}GT");
+            for seq in [raw.clone(), reverse_complement(&raw)] {
+                let result = call(seq, &refs);
+                assert_eq!(result.local_fragments.len(), 1);
+                assert_eq!(result.local_fragments[0].method, "short_exon");
+                assert_eq!(&result.sequence[..3 * n], coding);
+                assert_eq!(
+                    result.local_fragments[0].support_id.as_deref(),
+                    Some("AG_GT")
+                );
+            }
+            assert!(call(format!("CC{coding}CA"), &refs)
+                .local_fragments
+                .is_empty());
+            assert_eq!(
+                call(format!("AG{coding}CA"), &refs).local_fragments.len(),
+                usize::from(n >= 8)
+            );
+            let copies = BTreeMap::from([
+                ("p".into(), QUERY.to_string()),
+                ("p__auto2".into(), QUERY.to_string()),
+            ]);
+            assert!(call(raw.clone(), &copies).local_fragments.is_empty());
+            let repeat = QUERY.repeat(2);
+            let duplicated = BTreeMap::from([("p".into(), repeat.clone()), ("s".into(), repeat)]);
+            assert!(call(raw, &duplicated).local_fragments.is_empty());
+        }
+    }
+    #[test]
+    fn paralog_screen_compares_distinct_candidates_and_never_filters_primary_calls() {
+        let refs = BTreeMap::from([("p".into(), QUERY.to_string())]);
+        let alt = format!("ATGTTTCCCTAT{}", &SAMPLE[12..]);
+        let a = model(QUERY, SAMPLE, "M 20 60", 0, 20, false);
+        let mut b = model(QUERY, &alt, "M 20 60", 0, 20, false);
+        b.candidate_id = "other".into();
+        let candidates = BTreeMap::from([("c".into(), SAMPLE.to_string()), ("other".into(), alt)]);
+        let r = reconstruct_with_candidates(
+            &[a.clone(), b.clone(), b.clone()],
+            &refs,
+            None,
+            &candidates,
+        )
+        .unwrap();
+        assert_eq!(r.paralog_conflicts.flagged_pairs, 1);
+        let flag = &r.paralog_conflicts.examples[0];
+        assert_eq!(flag.aa_differences, vec![1, 2, 3]);
+        assert_eq!(flag.shared, 20);
+        assert_eq!(&r.sequence[12..], &SAMPLE[12..]);
+        assert!(r.conflict_nt >= 4);
+        assert!(
+            reconstruct_with_candidates(&[a.clone(), a], &refs, None, &candidates)
+                .unwrap()
+                .paralog_conflicts
+                .examples
+                .is_empty()
+        );
     }
 }

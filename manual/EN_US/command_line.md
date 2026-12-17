@@ -95,12 +95,35 @@ references/
   uce-0002.fasta
 ```
 
+### 2.3 Recover SCOs from an Exon run
+
+**Standard** is the default for `tipseek sco`. It reuses cached alignments and paired reads assigned to each family. **Sensitive** also checks other reference proteins and scans the full paired library to recover more missing sequence. Both reuse the original annotation.
+
+```bash
+cli/tipseek sco --run exon_out -o sco_standard -p auto
+cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+  --panel family_references --library libraries.tsv -p auto
+```
+
+Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` until replay finishes. Use a new output directory outside the original run. Results go to `sco/<family>.fasta`. Missing bases and unresolved conflicts remain N.
+
+Sensitive requires a tab-separated table with a header and one row per sample. Match the directory names in `exon_out/gene/samples/` exactly. Use absolute FASTQ paths or paths relative to the table. Replace `1_Sample` and the example paths with your own.
+
+```bash
+printf 'sample\tread1\tread2\n1_Sample\treads/R1.fq.gz\treads/R2.fq.gz\n' > libraries.tsv
+```
+
+The panel is optional for Standard and required for Sensitive. Supply one nucleotide FASTA per family to include targets without candidates. Use the same panel and backbone when comparing modes. Sensitive can introduce additional disagreements. Greater coverage alone cannot establish orthology.
+
+`cli/tipseek sco --help` · [SCO](../../docs/exon_EN.md#sco)
+
 ## 3. Subcommands and default workflows
 
 Stage subcommands can be listed in execution order. Standalone workflows such as `mito`, `rad`, `population`, and `te` select their own fixed plans:
 
 | Subcommand | Function |
 | --- | --- |
+| `sco` | Recover SCOs from an Exon cache into a separate directory |
 | `filter` | Recruit reads using reference k-mers |
 | `profiling` | Reference-level marker support, with optional ITS2 multi-copy recovery |
 | `refilter` | Refine per-locus read assignment and filtering |

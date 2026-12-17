@@ -1,4 +1,4 @@
-"""Check installed TipSeek binaries on a deterministic, synthetic UCE fixture."""
+"""Check installed TipSeek binaries on deterministic synthetic UCE and SCO fixtures."""
 import fcntl
 import hashlib
 import os
@@ -174,6 +174,9 @@ def check_inputs(root):
     run(*args)
     fasta = dest / "1_Sample/results/test.fasta"
     original = fasta.read_bytes()
+    stamp = fasta.stat().st_mtime_ns
+    for name in ("workflow_manifest.tsv", "workflow_outputs.tsv"):
+        assert "sha256" not in (dest / name).read_text()
     assert hashlib.sha256(original).hexdigest() == EXPECTED
     run(*args, "--resume")
     directory = os.open(dest, os.O_RDONLY)
@@ -201,8 +204,10 @@ def check_inputs(root):
             fasta.unlink()
         else:
             fasta.write_bytes(content)
+            os.utime(fasta, ns=(stamp, stamp + 2_000_000_000))
         assert "test.fasta" in run(*args, "--resume", fail=True)
     fasta.write_bytes(original)
+    os.utime(fasta, ns=(stamp, stamp))
     run(*args, "--resume")
     run(*args, "--resume", "-s", "1", fail=True)
     for threads in ("1", "4"):
@@ -240,6 +245,59 @@ def check_inputs(root):
         run(*empty, "--resume", fail=True)
 
 
+def check_sco(root):
+    # A deterministic annotation cache exercises the installed entry point without
+    # requiring either external aligner or the private HX50 input files.
+    import shutil
+    work = root / "exon run"
+    refs = root / "panel"
+    bin_dir = root / "stub"
+    dna = "ATGGCTGAATTTGGTTGGAAACCTGTTACTTATTTACAAGATTCTAATTGTATTCGTCAT"
+    candidates = work / "gene/samples/S1/candidates"
+    pool = work / "S1/filtered_pe"
+    for directory in (refs, candidates, pool, bin_dir):
+        directory.mkdir(parents=True)
+    aligner = bin_dir / "exonerate-rs"
+    aligner.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo test; fi\nexit 0\n')
+    aligner.chmod(0o755)
+    (refs / "f.fasta").write_text(f">ref\n{dna}\n")
+    (candidates / "f.fasta").write_text(f">candidate\n{dna}\n")
+    component = CLI.parent / "bin/gene_workflow"
+    subprocess.run([component, "annotate", "--backend", "exonerate-rs",
+                    "--input", work / "gene", "--nucleotide-reference", refs,
+                    "--out", work / "exon"], check=True, env={**os.environ, "PATH":str(bin_dir)})
+    for mate in (1, 2):
+        path = root / f"R{mate}.fq"
+        path.write_text(f"@pair/{mate}\n{dna}\n+\n{'I' * len(dna)}\n")
+        shutil.copyfile(path, pool / f"f_{mate}.fq")
+    table = root / "libraries.tsv"
+    table.write_text("sample\tread1\tread2\nS1\tR1.fq\tR2.fq\n")
+    base = ["sco", "--run", work, "-p", "2"]
+    assert "standard|sensitive" in run("sco", "--help")
+    assert "--library" in run(*base, "-o", root / "bad", "--mode", "sensitive",
+                              "--panel", refs, fail=True)
+    assert not (root / "bad").exists()
+    for mode, alias in [("standard", "p3"), ("sensitive", "p3d")]:
+        out = root / mode
+        legacy = root / alias
+        flags = []
+        extra = []
+        if mode == "sensitive":
+            flags = ["--mode", mode, "--panel", refs, "--library", table]
+            extra = ["--rescue-panel", refs, "--sco-library", table]
+        run(*base, "-o", out, *flags)
+        assert "new output directory" in run(*base, "-o", out, *flags, fail=True)
+        subprocess.run([component, "recover-sco", "--annotation", work / "exon",
+                        "--input", work / "gene", "--out", legacy,
+                        "--rescue-reads-root", work, "--sco-mode", alias, *extra], check=True)
+        def files(folder):
+            return {p.relative_to(folder):p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        assert files(out) == files(legacy)
+        assert (out / "manifest/sco_mode.tsv").read_text().splitlines()[1].split("\t")[0] == mode
+        assert (out / "manifest/library_scan.tsv").exists() == (mode == "sensitive")
+        assert (out / "sco/f.fasta").is_file()
+
+
 def main():
     cli = ROOT / "cli"
     metadata = json.loads((cli / "SBOM.spdx.json").read_text())
@@ -253,6 +311,7 @@ def main():
         assert command in run(command, "--help")
     with tempfile.TemporaryDirectory() as directory:
         check_inputs(Path(directory))
+        check_sco(Path(directory) / 'sco')
     print(f"TipSeek {version} distribution checks passed")
 
 

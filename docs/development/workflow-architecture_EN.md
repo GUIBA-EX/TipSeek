@@ -116,7 +116,7 @@ The current Runner writes only two terminal execution states to `workflow_status
 
 ## Artifacts and resume
 
-The current CLI atomically writes `workflow_manifest.tsv` and `workflow_status.tsv` at the output root. The manifest records schema/tool versions, command, assembly mode, CPU source, reference and sample-manifest SHA-256 values, original arguments, and each reads file's absolute path, size, and modification time. The status file records success/failure and the error category.
+The current CLI atomically writes `workflow_manifest.tsv` and `workflow_status.tsv` at the output root. The manifest records schema/tool versions, command, assembly mode, CPU source, reference and sample-manifest metadata, original arguments, and each reads file's absolute path, size, and modification time. The status file records success/failure and the error category.
 
 ```text
 workflow_manifest.tsv: field, value
@@ -159,7 +159,7 @@ This avoids oversubscription from multiplying sample workers by child-tool threa
 
 ## Run records and output verification
 
-`workflow_status.tsv` records state and timing. Native UCE `filter assemble` publishes a checksummed file list for each finished sample in `.tipseek/uce/<generation>/`. Keep this directory. The root `workflow_outputs.tsv` covers these receipts and batch reports. Cleaned filtered and filtered_pe directories and newly added notes do not invalidate reuse. Unregistered results/*.fasta files or changes to tracked results block reuse. After interruption or failure, resume moves unfinished sample data under `partial-*` within the generation, reruns those samples from filtering and rebuilds batch summaries. Start in a fresh directory for older versions without receipts. Separate stats, consensus, trim, combine and tree runs keep records under `.tipseek/workflows/<commands>/`. Rerun any required downstream commands after appending samples.
+`workflow_status.tsv` records state and timing. Native UCE `filter assemble` publishes a file list with sizes and modification times for each finished sample in `.tipseek/uce/<generation>/`. Keep this directory. The root `workflow_outputs.tsv` covers these receipts and batch reports. Cleaned filtered and filtered_pe directories and newly added notes do not invalidate reuse. Unregistered results/*.fasta files or changes to tracked results block reuse. After interruption or failure, resume moves unfinished sample data under `partial-*` within the generation, reruns those samples from filtering and rebuilds batch summaries. Start in a fresh directory for older versions without receipts. Separate stats, consensus, trim, combine and tree runs keep records under `.tipseek/workflows/<commands>/`. Rerun any required downstream commands after appending samples.
 
 Native UCE `filter assemble` produces `sample_summary.tsv`. Recovery divides accepted loci by reference target files. Rejected loci have an explicit rejection reason or low-quality flag. near_tie_loci counts only recorded cross-target near ties. rescue_net_bp sums available length deltas in the rescue report.
 

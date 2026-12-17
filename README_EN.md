@@ -14,7 +14,7 @@
 
 TipSeek is a Rust-native toolkit for short-read recovery and analysis. Through one entry point, it performs reference-guided read recruitment, target assembly, evidence reporting, and cohort analysis for genome skimming, target capture, nuclear gene families, UCEs, animal mitochondria, RAD augmentation, and reference-free repeatomes. Release builds require no Python runtime.
 
-**v1.6.12** adds sample-level UCE restart, memory-aware scheduling and optional flank and resource reports. Run `cli/tipseek --version --verbose` for build details.
+**v1.6.13** adds Standard and Sensitive recovery through `tipseek sco`. Run `cli/tipseek --version --verbose` for build details.
 
 ## Beyond GeneMiner2
 
@@ -30,6 +30,7 @@ In the table below, `tipseek` refers to the built `cli/tipseek` executable.
 | --- | --- | --- |
 | Recover nuclear gene-family candidates | `tipseek` (default `gene` mode) | Per-sample candidates and cross-sample family summaries |
 | Annotate exon/intron structure | `tipseek --assembly-mode exon` | Gene candidates, CDS, exons, introns, and supercontigs |
+| Single-copy ortholog (SCO) recovery | `tipseek sco --run exon_out -o sco_out` | Reference-coordinate sequences, recovery statistics and conflicts |
 | Recover UCE cores and read-supported flanks | `tipseek --assembly-mode uce` | UCE contigs, recovery summaries, and per-locus evidence |
 | Recover animal mitochondria | `tipseek mito` | Closed, linear, or ambiguous structure call |
 | Measure marker support | `tipseek profiling` | Reference-level support; optional ITS2 multi-copy recovery |
@@ -75,7 +76,21 @@ cli/tipseek --assembly-mode exon \
 
 To use the independent backend, install `exonerate-rs` on PATH and add `--gene-exon-backend exonerate-rs` to the exon command; miniprot is then unnecessary. The default backend requires miniprot 0.18 or later.
 
-To recover UCE contigs only:
+## Recover SCOs from an Exon run
+
+**Standard** is the default for `tipseek sco`. It reuses cached alignments and paired reads assigned to each family. **Sensitive** also checks other reference proteins and scans the full paired library to recover more missing sequence. Both reuse the original annotation.
+
+```bash
+cli/tipseek sco --run exon_out -o sco_standard -p auto
+cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+  --panel family_references --library libraries.tsv -p auto
+```
+
+Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` until replay finishes. Use a new output directory outside the original run. Results go to `sco/<family>.fasta`. Missing bases and unresolved conflicts remain N.
+
+The library table needs a `sample`, `read1`, `read2` header and IDs matching the `gene/samples/` directories. See the [SCO guide](docs/exon_EN.md#sco).
+
+## Recover UCEs
 
 ```bash
 cli/tipseek filter assemble \
@@ -105,7 +120,7 @@ Inspect these UCE outputs first:
 
 ## Reproducible runs
 
-- `workflow_manifest.tsv` records the command, version, key options, reference and manifest SHA-256 values, and input-read metadata.
+- `workflow_manifest.tsv` records the command, version, key options, reference and sample-table metadata, and input-read metadata. Edits preserving file size and modification time can go undetected.
 - Use a dedicated directory per analysis. Native UCE `filter assemble` supports per-sample `--resume`. Keep the original command and table path. After interruption or appending rows, repeat the command with `--resume`. TipSeek checks software, options, references, original row numbers and sample names, canonical read paths, sizes and modification times, and registered outputs. Do not remove or reorder rows. If completed results fail verification, use a fresh directory. Other supported workflows still require a successful whole run. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree reject generic resume. Use `--population-start-at` for population analysis.
 - `--workflow-profile` records timing and I/O without changing the analysis. `--cleanup-dry-run` previews removable intermediate files before cleanup.
 

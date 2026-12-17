@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.6.13 — Standard and Sensitive SCO recovery
+
+- Run `tipseek sco --run exon_out -o sco_out` to replay an existing Exon analysis with Standard. Keep the original family read directories. The command creates a new result directory without invoking an aligner.
+- Select `--mode sensitive --panel DIR --library TSV` for multi-reference protein checks and recruitment from the complete paired library. Inspect conflicts before using newly recovered sites.
+- Freeze Standard at the previously tested P3 algorithm and Sensitive at P3-C+D. The component `gene_workflow recover-sco` retains legacy aliases and the historical default for existing scripts. The original Exon annotation step is unchanged.
+- Record mode, panel use and library use in `manifest/sco_mode.tsv`. Check the packaged CLI against both legacy modes with `python3 scripts/check_distribution.py`.
+- Use paths, sizes and modification times for workflow input and output inventories. Metadata checks can miss edits that preserve size and timestamp. Start a new analysis directory for workflows from earlier versions.
+
+### SCO improvements since the previous release
+
+- Add optional secondary read recruitment, local overlap assembly, short coding consensus and candidate confidence scores to `gene_workflow recover-sco`.
+- Use multi-reference protein columns and splice-supported short fragments to supplement missing SCO codons. Report divergent candidate pairs under `sco_qc/` without removing sequence.
+- Extend coding fragments across candidates with exact 21 nt overlaps and restore short, uniquely aligned protein intervals with observed flanking codons. Report the supporting candidate or protein per fragment.
+- Recover missing codons from agreeing overlaps and short internal gaps. Report both anchors and the recovery method per fragment. Translate each frame once during local search.
+- Recover local coding fragments in six frames, mask ambiguous peptide placements and project coding evidence onto optional aligned protein references. See [validation](docs/development/exon-fragment-validation.md).
+- Export unvalidated exon scaffolds across long gaps with configurable N padding, source coordinates and separate FASTA files.
+
 ## v1.6.12 — Resumable UCE extraction and resource reporting
 
 - Resume native UCE `filter assemble` at sample boundaries after a failure, interruption or sample-table append. Verify completed samples and preserve partial data before retrying.
@@ -12,7 +29,7 @@
 
 - Require distinct R1 and R2 files for UCE extraction. Single-end gene inputs keep their existing behavior.
 - Verify completed outputs before reuse and refuse unsupported standalone resume requests. A workflow interrupted during extraction leaves a running record, which blocks reuse.
-- Protect original annotations by publishing manual SCO replays to a new directory. Check the candidate DNA, cached proteins, alignment files and annotation metadata against SHA-256 records from new annotations.
+- Protect original annotations by publishing manual SCO replays to a new directory. Check the candidate DNA, cached proteins, alignment files and annotation metadata by path, size and modification time.
 - Report the workspace version in the CLI, run manifests and SBOM. Add Linux and Apple silicon distribution checks with a fixed UCE sequence baseline.
 
 ## v1.6.10 — ITS2 evidence and simpler profiling

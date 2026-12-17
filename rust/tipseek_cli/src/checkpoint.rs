@@ -50,7 +50,7 @@ fn field<'a>(data: &'a str, name: &str) -> Result<&'a str, String> {
 fn compatible(old: &str, new: &str) -> Result<usize, String> {
     let shared = |s: &str| {
         !s.starts_with("sample.")
-            && !s.starts_with("sample_list_sha256\t")
+            && !s.starts_with("sample_list_metadata\t")
             && !s.starts_with("sample_count\t")
             && !s.starts_with("generation\t")
     };

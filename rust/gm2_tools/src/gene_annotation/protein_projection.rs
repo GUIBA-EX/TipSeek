@@ -95,6 +95,33 @@ pub struct ResidueMap {
 }
 
 pub fn map(source: &str, backbone: &str) -> ResidueMap {
+    map_with_bridges(source, backbone, &mut Vec::new())
+}
+
+/// A bridge can only restore a filtered diagonal of the globally certified
+/// alignment. The two flanks must also be observed in the same sample model.
+#[derive(Debug)]
+pub(super) struct Bridge {
+    pub start: usize,
+    pub target: usize,
+    pub end: usize,
+    pub residues: Vec<u8>,
+}
+pub(super) const FLANK: usize = 3;
+pub(super) fn map_with_bridges(
+    source: &str,
+    backbone: &str,
+    bridges: &mut Vec<Bridge>,
+) -> ResidueMap {
+    map_columns(source, backbone, bridges, &mut Vec::new())
+}
+
+pub(super) fn map_columns(
+    source: &str,
+    backbone: &str,
+    bridges: &mut Vec<Bridge>,
+    columns: &mut Vec<Option<usize>>,
+) -> ResidueMap {
     let (a, b) = (source.as_bytes(), backbone.as_bytes());
     let rejected = |status| ResidueMap {
         positions: vec![None; a.len()],
@@ -102,6 +129,7 @@ pub fn map(source: &str, backbone: &str) -> ResidueMap {
         cost: None,
     };
     if a == b {
+        columns.extend((0..a.len()).map(Some));
         return ResidueMap {
             positions: (0..a.len()).map(Some).collect(),
             status: "identical_reference",
@@ -169,6 +197,49 @@ pub fn map(source: &str, backbone: &str) -> ResidueMap {
             *slot = None;
         }
     }
+    // Do not change the primary map, model dominance, or reference choice.
+    // Never bridge ties, indels, resource-limit failures, or unknown residues.
+    let mut i = 0;
+    while i < a.len() {
+        if positions[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < a.len() && positions[i].is_none() {
+            i += 1;
+        }
+        if i - start > 9 || start < FLANK || i + FLANK > a.len() {
+            continue;
+        }
+        let first = start - FLANK;
+        let last = i + FLANK;
+        let Some(origin) = original[first] else {
+            continue;
+        };
+        if !(first..last).all(|k| {
+            let t = origin + k - first;
+            original[k] == Some(t)
+                && b"ACDEFGHIKLMNPQRSTVWY".contains(&a[k])
+                && b"ACDEFGHIKLMNPQRSTVWY".contains(&b[t])
+                && ((start..i).contains(&k) || (positions[k] == Some(t) && a[k] == b[t]))
+        }) {
+            continue;
+        }
+        let diverse = (first..start)
+            .chain(i..last)
+            .fold(0u32, |seen, k| seen | (1 << (a[k] - b'A')));
+        if diverse.count_ones() < 4 {
+            continue;
+        }
+        bridges.push(Bridge {
+            start,
+            target: origin + FLANK,
+            end: i,
+            residues: a[start..i].to_vec(),
+        });
+    }
+    *columns = original;
     ResidueMap {
         positions,
         status: "unambiguous_anchored_alignment",
@@ -241,5 +312,17 @@ mod tests {
             map(a, a).positions,
             (0..a.len()).map(Some).collect::<Vec<_>>()
         );
+    }
+    #[test]
+    fn bridges_never_resolve_ambiguous_shifts_or_insertions() {
+        for (a, b) in [
+            ("MKWVAAAAAGTFISP", "MKWVAAAAGTFISP"),
+            ("MKWVTFGQISLLFLFSSAYSR", "MKWVTFISLLFLFSSAYSR"),
+            ("MKWVTFXXXLLFLFSSAYSR", "MKWVTFISALLFLFSSAYSR"),
+        ] {
+            let mut spans = Vec::new();
+            map_with_bridges(a, b, &mut spans);
+            assert!(spans.is_empty());
+        }
     }
 }

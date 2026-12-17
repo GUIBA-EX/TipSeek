@@ -28,7 +28,7 @@ pub fn validate_pairs(samples: &[Sample]) -> Result<(), String> {
     Ok(())
 }
 
-pub const HEADER: &str = "relative_path\tsize_bytes\tsha256\n";
+pub const HEADER: &str = "relative_path\tsize_bytes\tmodified_ns\n";
 
 pub fn row(root: &Path, path: &Path) -> Result<String, String> {
     let name = path
@@ -39,11 +39,14 @@ pub fn row(root: &Path, path: &Path) -> Result<String, String> {
     if name.contains(['\t', '\n', '\r']) {
         return Err("invalid output path for TSV".into());
     }
-    let size = fs::metadata(path)
-        .map_err(|e| format!("{name}: {e}"))?
-        .len();
-    let hash = file_sha256(path).map_err(|e| format!("{name}: {e}"))?;
-    Ok(format!("{name}\t{size}\t{hash}\n"))
+    let meta = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
+    let modified = meta
+        .modified()
+        .map_err(|e| e.to_string())?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    Ok(format!("{name}\t{}\t{modified}\n", meta.len()))
 }
 
 pub fn outputs(root: &Path, assembled: bool) -> Result<String, String> {

@@ -7,7 +7,7 @@ const MIN_IDENTITY: u32 = 800_000;
 const MAX_NODES: usize = 128;
 const MAX_PATHS: usize = 64;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FragmentChain {
     pub protein: String,
     pub models: Vec<usize>,
@@ -45,8 +45,24 @@ fn coding(m: &GeneModel) -> Option<&str> {
     (sequence.len() == m.query_interval_aa.len() * 3).then_some(sequence)
 }
 
-fn compatible(a: &GeneModel, b: &GeneModel) -> bool {
-    connection_status(a, b) == "compatible"
+// Only the unvalidated scaffold may use separate hits on the same contig.
+// The ordinary CDS and reannotation planners still require distinct sources.
+fn long_split(a: &GeneModel, b: &GeneModel, limit: usize) -> bool {
+    if a.strand != b.strand
+        || a.query_interval_aa.end > b.query_interval_aa.start
+        || a.identity_millionths.abs_diff(b.identity_millionths) > 150_000
+    {
+        return false;
+    }
+    let (left, right) = match a.strand {
+        super::Strand::Forward => (a, b),
+        super::Strand::Reverse => (b, a),
+    };
+    right
+        .genomic_interval
+        .start
+        .saturating_sub(left.genomic_interval.end)
+        > limit
 }
 
 /// Explain ordered graph edges without hiding conflicting coding overlaps.
@@ -101,12 +117,56 @@ pub fn plan_chains_with_veto(
     models: &[GeneModel],
     veto: impl FnMut(&GeneModel, &GeneModel) -> bool,
 ) -> Vec<FragmentChain> {
-    plan_chains_impl::<true>(models, veto)
+    plan_chains_impl::<true>(models, veto, None)
+}
+
+/// Reuse the ordinary graph unless a contig can contain separated local hits.
+/// Do not turn an ambiguous or truncated search into an accepted scaffold.
+pub fn scaffold_chain(
+    models: &[GeneModel],
+    planned: &[FragmentChain],
+    max_intron: usize,
+    veto: impl FnMut(&GeneModel, &GeneModel) -> bool,
+) -> Option<FragmentChain> {
+    if planned.iter().any(|c| c.ambiguous || c.search_limited) {
+        return None;
+    }
+    let mut spans = BTreeMap::new();
+    let split_possible = models.iter().filter(|m| source_eligible(m)).any(|m| {
+        let q = m.genomic_interval;
+        let (end, start) = spans
+            .entry((&m.candidate_id, &m.protein_id, m.strand))
+            .or_insert((q.end, q.start));
+        *end = (*end).min(q.end);
+        *start = (*start).max(q.start);
+        start.saturating_sub(*end) > max_intron
+    });
+    let extended;
+    let choices = if split_possible {
+        extended = plan_chains_impl::<true>(models, veto, Some(max_intron));
+        &extended[..]
+    } else {
+        planned
+    };
+    let [chain] = choices else {
+        return None;
+    };
+    if chain.ambiguous
+        || chain.search_limited
+        || chain.models.len() < 2
+        || chain.models.windows(2).any(|pair| {
+            models[pair[0]].query_interval_aa.end > models[pair[1]].query_interval_aa.start
+        })
+    {
+        return None;
+    }
+    Some(chain.clone())
 }
 
 fn plan_chains_impl<const EARLY_BOUND: bool>(
     models: &[GeneModel],
     mut veto: impl FnMut(&GeneModel, &GeneModel) -> bool,
+    split_limit: Option<usize>,
 ) -> Vec<FragmentChain> {
     let complete: BTreeSet<_> = models
         .iter()
@@ -161,15 +221,22 @@ fn plan_chains_impl<const EARLY_BOUND: bool>(
         for (j, &node) in nodes.iter().enumerate() {
             let mut ending = vec![vec![node]];
             for k in 0..j {
-                if !compatible(&models[nodes[k]], &models[node])
-                    || veto(&models[nodes[k]], &models[node])
-                {
+                let (a, b) = (&models[nodes[k]], &models[node]);
+                let same = a.candidate_id == b.candidate_id;
+                if same {
+                    if !split_limit.is_some_and(|limit| long_split(a, b, limit)) {
+                        continue;
+                    }
+                } else if connection_status(a, b) != "compatible" || veto(a, b) {
                     continue;
                 }
                 for path in &paths[k] {
-                    if path
-                        .iter()
-                        .any(|&i| models[i].candidate_id == models[node].candidate_id)
+                    // Adjacent local hits are permitted, leaving and re-entering
+                    // the same contig is not.
+                    if !same
+                        && path
+                            .iter()
+                            .any(|&i| models[i].candidate_id == b.candidate_id)
                     {
                         continue;
                     }
@@ -385,6 +452,66 @@ mod tests {
         m
     }
     #[test]
+    fn isolated_backend_hit_at_a_repeated_peptide_has_no_sco_position() {
+        let mut partial = model("one", 20, 30);
+        let protein = "A".repeat(100);
+        partial.check_reference(Some(&protein));
+        assert!(partial
+            .qc_flags
+            .iter()
+            .any(|f| f == "ambiguous_peptide_position"));
+        let result = super::super::exon_recovery::reconstruct_projected(
+            &[partial],
+            &BTreeMap::from([("p".to_owned(), protein)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.sequence, "N".repeat(300));
+    }
+
+    #[test]
+    fn long_introns_are_scaffold_only_and_require_collinear_fragments() {
+        use crate::gene_annotation::{Interval, Strand};
+        let mut pair = [model("same", 0, 40), model("same", 40, 100)];
+        pair[1].genomic_interval = Interval {
+            start: 120_120,
+            end: 120_300,
+        };
+        let scaffold = |pair: &[GeneModel], limit| {
+            let existing = plan_chains(pair);
+            assert!(existing.is_empty());
+            scaffold_chain(pair, &existing, limit, |_, _| false)
+        };
+        assert_eq!(scaffold(&pair, 50_000).unwrap().models, [0, 1]);
+        assert!(scaffold(&pair, 120_000).is_none());
+        pair[0].strand = Strand::Reverse;
+        assert!(scaffold(&pair, 50_000).is_none());
+        pair[1].strand = Strand::Reverse;
+        assert!(scaffold(&pair, 50_000).is_none());
+        pair[0].genomic_interval = Interval {
+            start: 120_180,
+            end: 120_300,
+        };
+        pair[1].genomic_interval = Interval { start: 0, end: 180 };
+        assert_eq!(scaffold(&pair, 50_000).unwrap().models, [0, 1]);
+    }
+
+    #[test]
+    fn scaffold_does_not_duplicate_overlaps_or_override_vetoes_and_competing_copies() {
+        let left = model("left", 0, 40);
+        let right = model("right", 40, 100);
+        for models in [
+            vec![left.clone(), model("overlap", 35, 100)],
+            vec![left.clone(), right.clone(), model("alternative", 40, 100)],
+        ] {
+            assert!(scaffold_chain(&models, &plan_chains(&models), 50_000, |_, _| false).is_none());
+        }
+        let pair = [left, right];
+        let planned = plan_chains_with_veto(&pair, |_, _| true);
+        assert!(scaffold_chain(&pair, &planned, 50_000, |_, _| true).is_none());
+    }
+
+    #[test]
     fn early_path_bound_preserves_exhaustive_prefix_and_overflow_with_vetoes() {
         for choices in [2, 3, 4] {
             let models: Vec<_> = (0..5)
@@ -402,8 +529,8 @@ mod tests {
                 let veto = |a: &GeneModel, b: &GeneModel| {
                     vetoed && a.candidate_id.ends_with('1') && b.candidate_id.ends_with('2')
                 };
-                let before = plan_chains_impl::<false>(&models, veto);
-                let after = plan_chains_impl::<true>(&models, veto);
+                let before = plan_chains_impl::<false>(&models, veto, None);
+                let after = plan_chains_impl::<true>(&models, veto, None);
                 assert_eq!(before, after);
                 if choices == 4 {
                     assert!(after.iter().any(|c| c.search_limited));

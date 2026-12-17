@@ -183,6 +183,7 @@ fn three_contigs_include_short_middle_exon_and_cannot_skip_it() {
     assert!(fs::read_to_string(out.join("cds/f.fasta"))
         .unwrap()
         .contains(&"GCT".repeat(100)));
+    assert!(!out.join("fragment_scaffolds/f.fasta").exists());
     assert!(fs::read_to_string(out.join("fragment_cds/f.fasta"))
         .unwrap()
         .contains("reference_ordered_unvalidated"));
@@ -202,5 +203,127 @@ fn three_contigs_include_short_middle_exon_and_cannot_skip_it() {
     assert!(!fs::read_to_string(bad.join("models/gene_models.tsv"))
         .unwrap()
         .contains("superseded_by_padded_join"));
+    let fallback = fs::read_to_string(bad.join("fragment_scaffolds/f.fasta")).unwrap();
+    assert!(fallback.contains("reference_ordered_unvalidated"));
+    let seq: String = fallback.lines().skip(1).collect();
+    assert_eq!(
+        seq,
+        ["GCT".repeat(45), "GCT".repeat(10), "GCT".repeat(45)].join(&"N".repeat(100))
+    );
+    let manifest = fs::read_to_string(bad.join("manifest/fragment_scaffolds.tsv")).unwrap();
+    assert_eq!(manifest.lines().count(), 4);
+    assert!(manifest.contains("\tmiddle\t+\t2\t32\t45\t55\t235\t265\t100\t"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missed_exons_survive_parallel_cohort_replay_with_aligned_proteins() {
+    let root = std::env::temp_dir().join(format!(
+        "tipseek-local-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bin = root.join("bin");
+    let input = root.join("gene");
+    let refs = root.join("refs");
+    let proteins = root.join("proteins");
+    for d in [&bin, &refs, &proteins] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let executable = bin.join("exonerate-rs");
+    // A successful backend with no model. The only possible source of
+    // coding sequence is the independent fragment search.
+    fs::write(
+        &executable,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo test; fi\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let dna = "ATGGCTGAATTTGGTTGGAAACCTGTTACT";
+    for sample in ["A", "B"] {
+        let dir = input.join("samples").join(sample).join("candidates");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("f.fasta"), format!(">c\n{dna}\n")).unwrap();
+    }
+    fs::write(refs.join("f.fasta"), format!(">p\n{dna}\n")).unwrap();
+    let protein = proteins.join("f.faa");
+    fs::write(&protein, ">p\nMAEFG-WKPVT\n>q\nMAEFGTWKPVT\n").unwrap();
+    let run = |name: &str, threads: &str| {
+        Command::new(env!("CARGO_BIN_EXE_gene_workflow"))
+            .env("PATH", &bin)
+            .args(["annotate", "--backend", "exonerate-rs", "--input"])
+            .arg(&input)
+            .arg("--nucleotide-reference")
+            .arg(&refs)
+            .arg("--protein-reference")
+            .arg(&proteins)
+            .args(["--sco-reference", "p", "--threads", threads, "--out"])
+            .arg(root.join(name))
+            .output()
+            .unwrap()
+    };
+    for (name, threads) in [("serial", "1"), ("parallel", "4")] {
+        let result = run(name, threads);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let serial = root.join("serial");
+    let replay = Command::new(env!("CARGO_BIN_EXE_gene_workflow"))
+        .arg("recover-sco")
+        .arg("--annotation")
+        .arg(&serial)
+        .arg("--input")
+        .arg(&input)
+        .args(["--sco-reference", "p", "--out"])
+        .arg(root.join("replay"))
+        .output()
+        .unwrap();
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    for rel in [
+        "sco/f.fasta",
+        "sco_aligned/f.fasta",
+        "exon_fragments/f.fasta",
+        "exon_fragments/f.tsv",
+        "manifest/sco_recovery.tsv",
+        "sco_masks/f.tsv",
+        "sco_qc/f.tsv",
+    ] {
+        let content = fs::read(serial.join(rel)).unwrap();
+        for other in ["parallel", "replay"] {
+            assert_eq!(
+                content,
+                fs::read(root.join(other).join(rel)).unwrap(),
+                "{rel}"
+            );
+        }
+    }
+    let expected = format!("{}NNN{}", &dna[..15], &dna[15..]);
+    assert_eq!(
+        fs::read_to_string(serial.join("sco_aligned/f.fasta"))
+            .unwrap()
+            .matches(&expected)
+            .count(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(serial.join("sco/f.fasta"))
+            .unwrap()
+            .matches(dna)
+            .count(),
+        2
+    );
+    assert!(!serial.join("cds/f.fasta").exists());
+    fs::write(protein, ">p\nMAEFG-WKPVT\n>q\nMAEFGWKPVT\n").unwrap();
+    assert!(!run("invalid", "1").status.success());
     fs::remove_dir_all(root).unwrap();
 }

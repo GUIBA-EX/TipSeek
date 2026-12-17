@@ -14,7 +14,7 @@
 
 TipSeek 是面向短读长测序数据的 Rust 原生工具包。它通过统一入口完成参考引导的 reads 招募、目标序列组装、证据汇总和 cohort 分析，适用于 genome skimming、target capture、核基因家族、UCE、动物线粒体、RAD 补充及无参考 repeatome。发布版运行时不依赖 Python。
 
-**v1.6.12** 支持 UCE 按样本续跑、内存预算以及可选的侧翼和资源统计。运行 `cli/tipseek --version --verbose` 查看构建信息。
+**v1.6.13** 新增 `tipseek sco`，提供 Standard 和 Sensitive 两种重建模式。运行 `cli/tipseek --version --verbose` 查看构建信息。
 
 ## 相比 GeneMiner2
 
@@ -30,6 +30,7 @@ TipSeek 保留了源自 GeneMiner2 的参考引导 gene candidate 核心，并�
 | --- | --- | --- |
 | 核基因家族候选恢复 | `tipseek`（默认 `gene` 模式） | 逐样本候选和跨样本 family 汇总 |
 | Exon/intron 结构注释 | `tipseek --assembly-mode exon` | 基因候选、CDS、exon、intron 和 supercontig |
+| 单拷贝直系同源基因（SCO）重建 | `tipseek sco --run exon_out -o sco_out` | 参考坐标序列、恢复统计和冲突记录 |
 | UCE core 与 reads 支持的侧翼 | `tipseek --assembly-mode uce` | UCE contig、恢复汇总和逐 locus 证据 |
 | 动物线粒体恢复 | `tipseek mito` | closed、linear 或 ambiguous 结构判定 |
 | Marker 支持度评估 | `tipseek profiling` | 参考级 reads 支持；可选 ITS2 多拷贝恢复 |
@@ -75,7 +76,21 @@ cli/tipseek --assembly-mode exon \
 
 使用独立后端时，在当前环境 PATH 中安装 `exonerate-rs`，并在 exon 命令中添加 `--gene-exon-backend exonerate-rs`，无需指定程序路径或安装 miniprot。默认后端需要 miniprot 0.18 或更高版本。
 
-仅恢复 UCE contig：
+## 从已有 Exon 结果重建 SCO
+
+**Standard** 是 `tipseek sco` 的默认模式，复用已有比对和家族双端读段。**Sensitive** 增加多参考蛋白校验，再扫描完整双端文库，适合缺失较多的样本。两种模式都不会重跑注释。
+
+```bash
+cli/tipseek sco --run exon_out -o sco_standard -p auto
+cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+  --panel family_references --library libraries.tsv -p auto
+```
+
+请先保留 `exon_out/gene/`、`exon_out/exon/` 和各样本的 `filtered_pe/`，完成 SCO 重建再清理中间文件。输出目录须位于原分析目录之外且尚不存在。结果写入 `sco/<家族>.fasta`，缺失或无法裁决的位点保留 N。
+
+文库表须含 `sample`、`read1`、`read2` 三列表头，样本名与 `gene/samples/` 子目录一致。见 [SCO 使用指南](docs/exon_ZH.md#sco)。
+
+## 恢复 UCE
 
 ```bash
 cli/tipseek filter assemble \
@@ -105,7 +120,7 @@ UCE 结果应首先检查：
 
 ## 可复现运行
 
-- `workflow_manifest.tsv` 记录命令、版本、关键参数、参考与样本表 SHA-256，以及输入 reads 元数据。
+- `workflow_manifest.tsv` 记录命令、版本、关键参数、参考与样本表的大小和修改时间，以及输入 reads 元数据。大小和修改时间不变的内容修改可能无法识别。
 - 为每项分析使用独立目录。原生 UCE 的 `filter assemble` 支持样本级 `--resume`。保持原命令和样本表路径不变，在末尾追加样本行，或在中断后重新执行原命令并加上 `--resume`。程序核对软件、参数、参考、原样本的行号和名称、reads 规范路径、大小、修改时间及已登记结果。不得删行或重排。已完成样本的结果损坏时拒绝复用，请另建目录运行。其他支持通用复用的流程仍要求整次成功。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请用 `--population-start-at`。
 - `--workflow-profile` 仅记录时间与 I/O，不改变分析；`--cleanup-dry-run` 可在删除可再生中间文件前生成审核清单。
 

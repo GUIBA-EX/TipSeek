@@ -6,7 +6,7 @@
 
 ## 运行级 provenance
 
-**workflow_manifest.tsv** 记录 schema/tool 版本、命令、assembly mode、CPU 选择、参考与样本表 SHA-256、原始参数和输入 reads 身份。
+**workflow_manifest.tsv** 记录 schema/tool 版本、命令、assembly mode、CPU 选择、参考与样本表的文件元数据、原始参数和输入 reads 身份。**workflow_status.tsv** 记录运行状态和错误类别。原生 UCE 支持按样本续跑，其他支持复用的流程要求上次成功。
 
 **workflow_profile.tsv** 仅在启用 `--workflow-profile` 时生成，用于记录时间与 I/O，不改变分析。**cleanup_manifest.tsv** 记录可清理和已完成的清理动作；可先用 `--cleanup-dry-run` 检查计划。
 
@@ -172,10 +172,18 @@ PanRefV2还会写入 `reference/panrefv2/`：`index_metadata.tsv`、`recruitment
 
 ## 运行记录与结果验证
 
-`workflow_status.tsv` 记录运行状态和时间。原生 UCE `filter assemble` 在每个样本完成后将带校验值的文件清单原子写入 `.tipseek/uce/<generation>/`。保留此目录。根目录的 `workflow_outputs.tsv` 核对样本清单及批次报告。已清理的 filtered 和 filtered_pe 目录、后来添加的普通笔记不影响复用。新增未登记的 results/*.fasta 或已登记结果被改动时拒绝复用。遇到中断或失败，续跑会将未完成的样本移入该批次的 `partial-*` 目录，从过滤开始重算这些样本，并更新全批次汇总。旧版没有样本清单，需在新目录运行。独立运行 stats、consensus、trim、combine 或 tree 的运行记录位于 `.tipseek/workflows/<commands>/`。追加样本后请重新运行需要的下游命令。
+`workflow_status.tsv` 记录运行状态和时间。原生 UCE `filter assemble` 在每个样本完成后将记录大小和修改时间的文件清单原子写入 `.tipseek/uce/<generation>/`。保留此目录。根目录的 `workflow_outputs.tsv` 核对样本清单及批次报告。已清理的 filtered 和 filtered_pe 目录、后来添加的普通笔记不影响复用。新增未登记的 results/*.fasta 或已登记结果被改动时拒绝复用。遇到中断或失败，续跑会将未完成的样本移入该批次的 `partial-*` 目录，从过滤开始重算这些样本，并更新全批次汇总。旧版没有样本清单，需在新目录运行。独立运行 stats、consensus、trim、combine 或 tree 的运行记录位于 `.tipseek/workflows/<commands>/`。追加样本后请重新运行需要的下游命令。
 
 原生 UCE `filter assemble` 输出 `sample_summary.tsv`。回收率为接纳位点数除以参考靶标文件数。拒绝数统计有拒绝原因或低质量标记的未接纳位点，near_tie_loci 只统计明确记录的跨靶标近似平分。rescue_net_bp 汇总救援报告中可用的长度差。
 
 加 `--uce-flank-stats` 可生成 `uce_flanks.tsv`。以每个位点选中的探针为基准，记录其在索引中的正反链配对序号。仅当比对覆盖整条探针且一致性至少为 80% 时，才按参考方向统计两侧未对齐的样本碱基，否则为 NA。多探针靶标的统计不代表整个探针集合的外边界。≥100 和 ≥250 bp 的单位是单侧，每个位点最多计两次。bilateral_loci 统计两端均有侧翼的位点。
 
 加 `--workflow-profile` 后，`resource_usage.tsv` 报告本次各样本的累计阶段耗时、子进程 CPU 时间、最高子进程 RSS 和清理后目录字节数。复用样本的时间和内存为 NA。`run_summary.json` 报告执行阶段（不含启动核验及最终报告发布）的耗时、CPU 时间和平均使用核数。max_process_rss_kib 取系统报告的主进程和子进程峰值中的最大值。sampled_tree_peak_rss_kib 是每 200 ms 抽样的进程树 RSS 之和的最大值，可能漏掉短暂峰值或重复计算共享页。两项分别报告，不能互换。
+
+## SCO 独立重建结果
+
+请先保留 `exon_out/gene/`、`exon_out/exon/` 和各样本的 `filtered_pe/`，完成 SCO 重建再清理中间文件。输出目录须位于原分析目录之外且尚不存在。结果写入 `sco/<家族>.fasta`，缺失或无法裁决的位点保留 N。
+
+- `manifest/sco_mode.tsv` 记录模式及是否使用面板和完整文库。`manifest/sco_recovery.tsv` 记录每个样本和家族的有效、缺失及冲突碱基数。
+- `sco_copy_qc/` 和 `read_rescue/` 分别记录拷贝竞争与家族读段支持。
+- Sensitive 另写 `manifest/library_scan.tsv` 和 `sco_extensions/`。累计新增碱基用 `added_nt`，家族读段总数只计一次。

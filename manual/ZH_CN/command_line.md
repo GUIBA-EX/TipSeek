@@ -95,12 +95,35 @@ references/
   uce-0002.fasta
 ```
 
+### 2.3 从已有 Exon 结果重建 SCO
+
+**Standard** 是 `tipseek sco` 的默认模式，复用已有比对和家族双端读段。**Sensitive** 增加多参考蛋白校验，再扫描完整双端文库，适合缺失较多的样本。两种模式都不会重跑注释。
+
+```bash
+cli/tipseek sco --run exon_out -o sco_standard -p auto
+cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+  --panel family_references --library libraries.tsv -p auto
+```
+
+请先保留 `exon_out/gene/`、`exon_out/exon/` 和各样本的 `filtered_pe/`，完成 SCO 重建再清理中间文件。输出目录须位于原分析目录之外且尚不存在。结果写入 `sco/<家族>.fasta`，缺失或无法裁决的位点保留 N。
+
+Sensitive 使用带表头的制表符分隔文件。每个样本一行，第一列与 `exon_out/gene/samples/` 下的目录名完全一致。读段路径可以是绝对路径，也可以相对表格所在目录。示例中的 `1_Sample` 和文件名需按实际情况替换。
+
+```bash
+printf 'sample\tread1\tread2\n1_Sample\treads/R1.fq.gz\treads/R2.fq.gz\n' > libraries.tsv
+```
+
+Standard 可选用 `--panel`，Sensitive 必须提供。面板每个家族一个核酸 FASTA，包括没有候选序列的目标。对比两种模式时应使用同一面板和主参考。Sensitive 可能引入额外分歧，更多非 N 碱基不能单独证明直系同源关系。
+
+`cli/tipseek sco --help` · [SCO](../../docs/exon_ZH.md#sco)
+
 ## 3. 子命令与默认流程
 
 阶段子命令可按执行顺序列出；`mito`、`rad`、`population` 和 `te` 等独立流程会选择自己的固定计划：
 
 | 子命令 | 功能 |
 | --- | --- |
+| `sco` | 从 Exon 缓存重建 SCO，使用独立输出目录 |
 | `filter` | 根据参考 k-mer 从原始数据招募 reads |
 | `profiling` | 参考序列级 marker 支持；可选 ITS2 多拷贝恢复 |
 | `refilter` | 进一步分配和过滤每个 locus 的 reads |

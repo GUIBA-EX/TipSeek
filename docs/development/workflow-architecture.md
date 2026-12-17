@@ -116,7 +116,7 @@ tipseek-cli
 
 ## 产物与恢复
 
-当前 CLI 在输出根目录原子写入 `workflow_manifest.tsv` 与 `workflow_status.tsv`。manifest 记录 schema/tool 版本、命令、assembly mode、CPU 来源、参考与样本表 SHA-256、原始参数，以及每个 reads 文件的绝对路径、大小和修改时间；status 记录成功/失败与错误类别。
+当前 CLI 在输出根目录原子写入 `workflow_manifest.tsv` 与 `workflow_status.tsv`。manifest 记录 schema/tool 版本、命令、assembly mode、CPU 来源、参考与样本表的文件元数据、原始参数，以及每个 reads 文件的绝对路径、大小和修改时间；status 记录成功/失败与错误类别。
 
 ```text
 workflow_manifest.tsv: field, value
@@ -159,7 +159,7 @@ sum(stage.memory_mib) <= --memory-limit-mib（若设置）
 
 ## 运行记录与结果验证
 
-`workflow_status.tsv` 记录运行状态和时间。原生 UCE `filter assemble` 在每个样本完成后将带校验值的文件清单原子写入 `.tipseek/uce/<generation>/`。保留此目录。根目录的 `workflow_outputs.tsv` 核对样本清单及批次报告。已清理的 filtered 和 filtered_pe 目录、后来添加的普通笔记不影响复用。新增未登记的 results/*.fasta 或已登记结果被改动时拒绝复用。遇到中断或失败，续跑会将未完成的样本移入该批次的 `partial-*` 目录，从过滤开始重算这些样本，并更新全批次汇总。旧版没有样本清单，需在新目录运行。独立运行 stats、consensus、trim、combine 或 tree 的运行记录位于 `.tipseek/workflows/<commands>/`。追加样本后请重新运行需要的下游命令。
+`workflow_status.tsv` 记录运行状态和时间。原生 UCE `filter assemble` 在每个样本完成后将记录大小和修改时间的文件清单原子写入 `.tipseek/uce/<generation>/`。保留此目录。根目录的 `workflow_outputs.tsv` 核对样本清单及批次报告。已清理的 filtered 和 filtered_pe 目录、后来添加的普通笔记不影响复用。新增未登记的 results/*.fasta 或已登记结果被改动时拒绝复用。遇到中断或失败，续跑会将未完成的样本移入该批次的 `partial-*` 目录，从过滤开始重算这些样本，并更新全批次汇总。旧版没有样本清单，需在新目录运行。独立运行 stats、consensus、trim、combine 或 tree 的运行记录位于 `.tipseek/workflows/<commands>/`。追加样本后请重新运行需要的下游命令。
 
 原生 UCE `filter assemble` 输出 `sample_summary.tsv`。回收率为接纳位点数除以参考靶标文件数。拒绝数统计有拒绝原因或低质量标记的未接纳位点，near_tie_loci 只统计明确记录的跨靶标近似平分。rescue_net_bp 汇总救援报告中可用的长度差。
 

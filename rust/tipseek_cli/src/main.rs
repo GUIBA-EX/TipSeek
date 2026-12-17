@@ -7,6 +7,7 @@ mod integrity;
 mod profile_spans;
 mod rescue_qc;
 mod resources;
+mod sco;
 mod uce_recruit;
 mod uce_summary;
 
@@ -3414,38 +3415,34 @@ fn file_sha256(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn path_sha256(path: &Path) -> Result<String, String> {
+fn reference_metadata(
+    path: &Path,
+    rows: &mut Vec<String>,
+    ancestors: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if path.is_file() {
-        return file_sha256(path);
+        rows.push(format!(
+            "reference_file\t{}\t{}",
+            manifest_value(path.display()),
+            manifest_value(input_identity(path)?)
+        ));
+        return Ok(());
     }
-    if !path.is_dir() {
-        return Err(format!("{} is not a file or directory", path.display()));
+    let resolved = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if !path.is_dir() || ancestors.contains(&resolved) {
+        return Err(format!("invalid reference directory: {}", path.display()));
     }
-    fn visit(root: &Path, directory: &Path, digest: &mut Sha256) -> Result<(), String> {
-        let mut entries = fs::read_dir(directory)
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
-            digest.update(relative.to_string_lossy().as_bytes());
-            if path.is_dir() {
-                digest.update(b"/\n");
-                visit(root, &path, digest)?;
-            } else if path.is_file() {
-                digest.update(b"\0");
-                digest.update(file_sha256(&path)?.as_bytes());
-                digest.update(b"\n");
-            }
-        }
-        Ok(())
+    let mut entries = fs::read_dir(path)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(|e| e.file_name());
+    ancestors.push(resolved);
+    for entry in entries {
+        reference_metadata(&entry.path(), rows, ancestors)?;
     }
-
-    let mut digest = Sha256::new();
-    visit(path, path, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
+    ancestors.pop();
+    Ok(())
 }
 
 fn input_identity(path: &Path) -> Result<String, String> {
@@ -3454,7 +3451,7 @@ fn input_identity(path: &Path) -> Result<String, String> {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|time| format!("{}.{}", time.as_secs(), time.subsec_nanos()))
+        .map(|time| format!("{}.{:09}", time.as_secs(), time.subsec_nanos()))
         .unwrap_or_else(|| "unknown".into());
     Ok(format!(
         "{};bytes={};modified={modified}",
@@ -6245,8 +6242,8 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
         "schema_version\t1".into(),
         format!("commit\t{}", env!("TIPSEEK_COMMIT")),
         format!(
-            "cli_sha256\t{}",
-            file_sha256(&env::current_exe().map_err(|e| e.to_string())?)?
+            "cli_metadata\t{}",
+            input_identity(&env::current_exe().map_err(|e| e.to_string())?)?
         ),
         format!(
             "filter_k\t{}\nstep\t{}\nrecruitment\t{}\nrescue\t{}",
@@ -6258,12 +6255,14 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
         format!("workers\t{}", opt.workers),
         format!("worker_source\t{}", manifest_value(&opt.worker_source)),
         format!("reference_path\t{}", manifest_value(reference.display())),
-        format!("reference_sha256\t{}", path_sha256(reference)?),
         format!(
             "sample_list_path\t{}",
             manifest_value(sample_list.display())
         ),
-        format!("sample_list_sha256\t{}", file_sha256(sample_list)?),
+        format!(
+            "sample_list_metadata\t{}",
+            manifest_value(input_identity(sample_list)?)
+        ),
         format!("sample_count\t{}", samples.len()),
         format!(
             "raw_arguments\t{}",
@@ -6284,6 +6283,7 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
         };
         rows.push(format!("rescue_rounds\t{rounds}"));
     }
+    reference_metadata(reference, &mut rows, &mut Vec::new())?;
     let bins = components()?;
     for name in [
         "uce_filter",
@@ -6301,7 +6301,10 @@ fn workflow_manifest_text(opt: &Options, samples: &[Sample]) -> Result<String, S
     ] {
         let path = bins.join(name);
         if path.is_file() {
-            rows.push(format!("component.{name}\t{}", file_sha256(&path)?));
+            rows.push(format!(
+                "component.{name}\t{}",
+                manifest_value(input_identity(&path)?)
+            ));
         }
     }
     for sample in samples {
@@ -7423,7 +7426,7 @@ fn print_help() {
     let (workers, source) = auto_worker_budget();
     println!(
         "TipSeek CLI\n\nNative Rust command dispatcher; no Python runtime is required.\n\n\
-Usage: tipseek [COMMAND ...] -f SAMPLES -r REFERENCES -o OUTPUT [-p INT|auto]\nMito: tipseek mito -f SAMPLES -r REFERENCE.gb -o OUTPUT (automatic defaults)\n\n\
+Usage: tipseek [COMMAND ...] -f SAMPLES -r REFERENCES -o OUTPUT [-p INT|auto]\nSCO: tipseek sco --run DIR -o NEW_DIR [--mode standard|sensitive] (see tipseek sco --help)\nMito: tipseek mito -f SAMPLES -r REFERENCE.gb -o OUTPUT (automatic defaults)\n\n\
 Profiling:\n  --profile-copy-mode host|symbiont enables ITS2 recovery alongside profiling.\n  --profile-group-map TSV adds reference group annotations.\n  --profile-decoy FASTA supplies competing/non-target references.\n  --reference-cache-dir DIR shares the index cache across runs.\n  Uses themisto from PATH; k=21, threshold=0.8, relevant fraction=0.5.\n\n\
 Assembly modes:\n  \
 --assembly-mode gene|exon|uce\n               \
@@ -7475,6 +7478,15 @@ Detected auto budget: {workers} ({source})"
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|s| s == "sco") {
+        return match sco::execute(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args == ["--version"] || args == ["--version", "--verbose"] {
         println!("TipSeek {}", env!("CARGO_PKG_VERSION"));
         if args.len() == 2 {
@@ -9131,6 +9143,11 @@ mod tests {
         ])
         .unwrap();
         assert!(resume_completed_workflow(&resume_options, &samples).unwrap());
+        for name in ["workflow_manifest.tsv", "workflow_outputs.tsv"] {
+            assert!(!fs::read_to_string(output.join(name))
+                .unwrap()
+                .contains("sha256"));
+        }
         fs::write(
             output.join("workflow_status.tsv"),
             "field\tvalue\nstate\tfailed\n",

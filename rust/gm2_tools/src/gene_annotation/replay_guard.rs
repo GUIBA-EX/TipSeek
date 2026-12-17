@@ -1,11 +1,14 @@
 //! Public replay publishes a new directory only after all families have succeeded.
 use super::*;
-use sha2::{Digest, Sha256};
 
-fn fingerprint(path: &Path) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+fn file_metadata(path: &Path) -> io::Result<String> {
+    let meta = fs::metadata(path)?;
+    let modified = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    Ok(format!("{}:{modified}", meta.len()))
 }
 
 fn dependencies(annotation: &Path, input: &Path) -> io::Result<BTreeMap<String, String>> {
@@ -26,7 +29,7 @@ fn dependencies(annotation: &Path, input: &Path) -> io::Result<BTreeMap<String, 
             if key.contains(['\t', '\n', '\r']) {
                 return Err(io::Error::other("invalid SCO cache path"));
             }
-            rows.insert(key, fingerprint(path)?);
+            rows.insert(key, file_metadata(path)?);
         }
         Ok(())
     }
@@ -45,6 +48,7 @@ fn dependencies(annotation: &Path, input: &Path) -> io::Result<BTreeMap<String, 
         "manifest/id_map.tsv",
         "manifest/backend.tsv",
         "manifest/derived_proteins",
+        "manifest/protein_alignments",
         "manifest/candidate_manifest.tsv",
         "manifest/reference_translation.tsv",
         "raw_miniprot",
@@ -61,9 +65,9 @@ fn dependencies(annotation: &Path, input: &Path) -> io::Result<BTreeMap<String, 
 
 pub(super) fn seal(annotation: &Path, input: &Path) -> io::Result<()> {
     let entries = dependencies(annotation, input)?;
-    let mut writer = BufWriter::new(File::create(annotation.join("manifest/replay.sha256"))?);
-    for (key, digest) in entries {
-        writeln!(writer, "{digest}\t{key}")?;
+    let mut writer = BufWriter::new(File::create(annotation.join("manifest/replay.tsv"))?);
+    for (key, metadata) in entries {
+        writeln!(writer, "{metadata}\t{key}")?;
     }
     writer.flush()
 }
@@ -77,7 +81,7 @@ pub(super) fn replay(
     requested: Option<&str>,
     fixed: Option<&Path>,
     config: ModelConfig,
-    reads: Option<&Path>,
+    reads: sco_rebuild::ReadInputs<'_>,
 ) -> io::Result<()> {
     if out.try_exists()? {
         return Err(io::Error::new(
@@ -85,8 +89,39 @@ pub(super) fn replay(
             "recover-sco requires a new output directory; original annotations are protected",
         ));
     }
-    ensure_nonoverlapping_paths(&[annotation, input], out)?;
-    let seal = annotation.join("manifest/replay.sha256");
+    let mut roots = vec![annotation, input];
+    if reads.mode != sco_rebuild::Mode::P2 && reads.rescue.is_none() {
+        return Err(io::Error::other(
+            "Selected SCO mode requires --rescue-reads-root",
+        ));
+    }
+    if reads.mode == sco_rebuild::Mode::P3d {
+        if reads.library.is_none() || reads.panel.is_none() {
+            return Err(io::Error::other(
+                "Sensitive requires --sco-library and --rescue-panel",
+            ));
+        }
+    } else if reads.library.is_some() {
+        return Err(io::Error::other(
+            "--sco-library requires --sco-mode sensitive",
+        ));
+    }
+    if reads.panel.is_some() && reads.rescue.is_none() {
+        return Err(io::Error::other(
+            "--rescue-panel requires --rescue-reads-root",
+        ));
+    }
+    for root in [reads.rescue, reads.panel].into_iter().flatten() {
+        if !root.is_dir() {
+            return Err(io::Error::other(format!(
+                "missing rescue input directory {}",
+                root.display()
+            )));
+        }
+        roots.push(root);
+    }
+    ensure_nonoverlapping_paths(&roots, out)?;
+    let seal = annotation.join("manifest/replay.tsv");
     let current = dependencies(annotation, input)?;
     if !current.keys().any(|k| k.starts_with("samples/")) {
         return Err(io::Error::other("empty SCO candidate input"));
@@ -97,7 +132,7 @@ pub(super) fn replay(
         for line in text.lines() {
             let (value, key) = line
                 .split_once('\t')
-                .ok_or_else(|| io::Error::other("invalid SCO cache checksums"))?;
+                .ok_or_else(|| io::Error::other("invalid SCO cache metadata"))?;
             saved.insert(key, value);
         }
         for (key, value) in &current {
@@ -113,7 +148,7 @@ pub(super) fn replay(
             }
         }
     } else {
-        eprintln!("Warning: legacy annotation lacks content checksums. Verify original inputs before using recovered sequences.");
+        eprintln!("Warning: legacy annotation lacks file metadata. Verify original inputs before using recovered sequences.");
     }
     let parent = out
         .parent()
@@ -136,6 +171,22 @@ pub(super) fn replay(
         if sorted_directory_paths(&staged.join("sco"))?.is_empty() {
             return Err(io::Error::other("no matching SCO families"));
         }
+        // Record the preset independently of all frozen biological output files.
+        let mode = match reads.mode {
+            sco_rebuild::Mode::P3 => "standard",
+            sco_rebuild::Mode::P3d => "sensitive",
+            sco_rebuild::Mode::P2 => "p2",
+            sco_rebuild::Mode::P3a => "p3a",
+            sco_rebuild::Mode::P3c => "p3c",
+        };
+        fs::write(
+            staged.join("manifest/sco_mode.tsv"),
+            format!(
+                "mode\tpanel\twhole_library\n{mode}\t{}\t{}\n",
+                reads.panel.is_some(),
+                reads.library.is_some()
+            ),
+        )?;
         if out.try_exists()? {
             return Err(io::Error::other("SCO destination already exists"));
         }

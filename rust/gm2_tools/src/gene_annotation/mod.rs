@@ -12,13 +12,21 @@ use std::path::Path;
 
 pub mod chain;
 mod contig_equivalence;
+pub mod copy_path;
 pub mod evidence;
 pub mod exon_recovery;
 pub mod exonerate;
+mod joint_recovery;
+pub mod library;
+pub mod local_exons;
 mod model;
+pub mod paralog;
 pub mod protein_projection;
+pub mod read_rescue;
 pub mod reads;
+pub mod reference_check;
 pub mod screen;
+mod secondary;
 mod select;
 pub mod shadow;
 

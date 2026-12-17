@@ -176,19 +176,19 @@ impl<'a> Index<'a> {
     }
 }
 
-enum Reads {
+pub(super) enum Reads {
     Gm2(BufReader<File>),
     Fastq(FastxReader),
 }
 impl Reads {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
         if path.extension().is_some_and(|x| x == "gm2") {
             Ok(Self::Gm2(BufReader::new(File::open(path)?)))
         } else {
             Ok(Self::Fastq(FastxReader::open(path, FastxFormat::Fastq)?))
         }
     }
-    fn next(&mut self) -> io::Result<Option<(String, Vec<u8>)>> {
+    pub(super) fn next(&mut self) -> io::Result<Option<(String, Vec<u8>)>> {
         match self {
             Self::Fastq(reader) => Ok(reader.next_record()?.map(|r| {
                 let name = String::from_utf8_lossy(&r.header)
@@ -282,6 +282,29 @@ impl EdgeEvidence {
         }
     }
 }
+pub(super) fn pair_paths(
+    root: &Path,
+    sample: &str,
+    family: &str,
+) -> io::Result<Option<(PathBuf, PathBuf)>> {
+    let directory = root.join(sample).join("filtered_pe");
+    let mut paths = None;
+    for extension in ["gm2", "fq", "fastq", "fq.gz", "fastq.gz"] {
+        let a = directory.join(format!("{family}_1.{extension}"));
+        let b = directory.join(format!("{family}_2.{extension}"));
+        if a.exists() != b.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing mate in exon read audit",
+            ));
+        }
+        if a.exists() {
+            paths = Some((a, b));
+            break;
+        }
+    }
+    Ok(paths)
+}
 impl PairAudit {
     pub fn load(
         root: Option<&Path>,
@@ -291,22 +314,7 @@ impl PairAudit {
     ) -> io::Result<Self> {
         let mut audit = Self::default();
         let Some(root) = root else { return Ok(audit) };
-        let directory = root.join(sample).join("filtered_pe");
-        let mut paths = None;
-        for extension in ["gm2", "fq", "fastq", "fq.gz", "fastq.gz"] {
-            let a = directory.join(format!("{family}_1.{extension}"));
-            let b = directory.join(format!("{family}_2.{extension}"));
-            if a.exists() != b.exists() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "missing mate in exon read audit",
-                ));
-            }
-            if a.exists() {
-                paths = Some((a, b));
-                break;
-            }
-        }
+        let paths = pair_paths(root, sample, family)?;
         let Some((a, b)) = paths else {
             return Ok(audit);
         };

@@ -200,7 +200,7 @@ struct Call {
 
 fn usage() -> ! {
     eprintln!(
-        "Usage:\n  gene_workflow classify --reference DIR --contigs DIR --sample NAME --out DIR\n  gene_workflow cohort --reference DIR --out DIR --sample NAME [--sample NAME ...]\n  gene_workflow annotate --input DIR --nucleotide-reference DIR [--protein-reference DIR] --out DIR [--backend miniprot|exonerate-rs] [--miniprot FILE] [--threads N] [--max-intron N] [--minimum-coverage F] [--complete-coverage F] [--flank N] [--fragment-padding N] [--reads-root WORKFLOW_DIR] [--sco-reference ID] [--exonerate-shadow]\n  gene_workflow recover-sco --annotation DIR --input DIR --out DIR [--threads N] [--sco-reference ID] [--sco-backbone-manifest TSV] [--reads-root WORKFLOW_DIR]\n  gene_workflow resolve --input DIR --out DIR --mafft FILE --iqtree FILE --min-taxa N [--threads N] [--outgroup FILE] [--ufboot N] [--min-aa-length N] [--min-effective-codon-sites N] [--taper-script FILE --julia FILE]"
+        "Usage:\n  gene_workflow classify --reference DIR --contigs DIR --sample NAME --out DIR\n  gene_workflow cohort --reference DIR --out DIR --sample NAME [--sample NAME ...]\n  gene_workflow annotate --input DIR --nucleotide-reference DIR [--protein-reference DIR] --out DIR [--backend miniprot|exonerate-rs] [--miniprot FILE] [--threads N] [--max-intron N] [--minimum-coverage F] [--complete-coverage F] [--flank N] [--fragment-padding N] [--reads-root WORKFLOW_DIR] [--sco-reference ID] [--exonerate-shadow]\n  gene_workflow recover-sco --annotation DIR --input DIR --out DIR [--threads N] [--sco-reference ID] [--sco-backbone-manifest TSV] [--reads-root WORKFLOW_DIR] [--rescue-reads-root WORKFLOW_DIR] [--rescue-panel NUCLEOTIDE_DIR] [--sco-mode standard|sensitive] [--sco-library TSV]\n  gene_workflow resolve --input DIR --out DIR --mafft FILE --iqtree FILE --min-taxa N [--threads N] [--outgroup FILE] [--ufboot N] [--min-aa-length N] [--min-effective-codon-sites N] [--taper-script FILE --julia FILE]"
     );
     std::process::exit(2);
 }
@@ -643,12 +643,40 @@ fn prepare_annotation_references(
         let external_path =
             external_proteins.map(|directory| directory.join(format!("{family}.faa")));
         if let Some(path) = external_path.filter(|path| path.is_file()) {
-            let records = read_raw_fasta(&path)?;
+            let mut records = read_raw_fasta(&path)?;
             if records.is_empty() || records.iter().any(|(_, sequence)| sequence.is_empty()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("external protein reference is empty: {}", path.display()),
                 ));
+            }
+            let cached = derived_dir.join(format!("{family}.faa"));
+            if records.iter().any(|(_, s)| s.contains('-')) {
+                let width = records[0].1.len();
+                let mut ids = BTreeSet::new();
+                for (header, row) in &mut records {
+                    let id = header.split_whitespace().next().unwrap_or_default();
+                    if row.len() != width
+                        || id.is_empty()
+                        || !ids.insert(id.to_owned())
+                        || !row.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-')
+                        || row.bytes().all(|b| b == b'-')
+                    {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData,format!("invalid aligned protein FASTA for {family}: require unique IDs, equal widths and nonempty amino acid rows with '-' gaps")));
+                    }
+                    row.make_ascii_uppercase();
+                    row.retain(|b| b != '-');
+                }
+                let msa = derived_dir.with_file_name("protein_alignments");
+                fs::create_dir_all(&msa)?;
+                fs::copy(&path, msa.join(format!("{family}.faa")))?;
+                let mut writer = BufWriter::new(File::create(&cached)?);
+                for (header, seq) in &records {
+                    writeln!(writer, ">{header}\n{seq}")?;
+                }
+                writer.flush()?;
+            } else {
+                fs::copy(&path, &cached)?;
             }
             for (header, sequence) in &records {
                 let protein_id = header.split_whitespace().next().unwrap_or(header);
@@ -663,8 +691,7 @@ fn prepare_annotation_references(
                     sequence.matches('X').count()
                 )?;
             }
-            let cached = derived_dir.join(format!("{family}.faa"));
-            fs::copy(&path, &cached)?;
+
             family_proteins.insert(family, cached);
             continue;
         }
@@ -1777,6 +1804,9 @@ fn annotate_with_reads(
     let mut graph_audit = BufWriter::new(File::create(manifest_dir.join("chain_graph_audit.tsv"))?);
     writeln!(graph_audit, "sample\tfamily_id\tprotein_reference\teligible_sources\tordered_edges\tcompatible_edges\tcoding_overlap_conflicts\tcoding_coordinate_map_missing\tother_rejected_edges\tread_vetoed_edges")?;
     writeln!(completion, "sample\tfamily_id\tprotein_reference\tprotein_length_aa\tspan_union_upper_bound_aa\tbest_chain_covered_aa\tpreselection_complete_models\tblockers")?;
+    let mut scaffold_manifest =
+        BufWriter::new(File::create(manifest_dir.join("fragment_scaffolds.tsv"))?);
+    writeln!(scaffold_manifest, "sample\tfamily_id\tprotein_reference\tpart\tcandidate\tstrand\tsource_start_0\tsource_end_0\tquery_start_aa\tquery_end_aa\tscaffold_start_0\tscaffold_end_0\tpadding_before_nt\tstatus")?;
     let mut chain_manifest =
         BufWriter::new(File::create(manifest_dir.join("fragment_chains.tsv"))?);
     writeln!(chain_manifest, "sample\tfamily_id\tchain\tprotein_reference\tmembers\tcontigs\tcovered_aa\tcoding_gap_aa\toverlap_trim_nt\tstatus\tphysical_linkage\tquery_length_aa\tquery_start_aa\tquery_end_aa")?;
@@ -1950,6 +1980,7 @@ fn annotate_with_reads(
             );
             let mut built_models = Vec::new();
             let mut handled_candidates = BTreeSet::new();
+            let mut searched = BTreeSet::new();
             let jobs: Vec<_> = candidate_map.iter().collect();
             let prepare = |(internal, (candidate, sequence)): &(&String, &(String,String))| -> io::Result<Option<(AnnotationOutput,String)>> {
                 if unanchored.contains(&(family.clone(), candidate.clone())) && !protein_screen.supports(sequence) {
@@ -2051,6 +2082,7 @@ fn annotate_with_reads(
                         )?;
                         continue;
                     }
+                    searched.insert(candidate.clone());
                     let raw_text = String::from_utf8_lossy(&result.stdout);
                     let report =
                         backend.parse(&raw_text, internal, sequence, &protein_sequences)?;
@@ -2087,11 +2119,7 @@ fn annotate_with_reads(
                             config,
                         ) {
                             Ok(mut model) => {
-                                model.check_reference_start(
-                                    protein_sequences
-                                        .get(&raw_model.protein_id)
-                                        .and_then(|p| p.bytes().next()),
-                                );
+                                model.check_reference(protein_sequences.get(&raw_model.protein_id));
                                 built_models.push(model);
                             }
                             Err(error) => {
@@ -2666,6 +2694,42 @@ fn annotate_with_reads(
                     }
                 }
             }
+            // Keep the fallback out of the annotation models and SCO evidence.
+            if fragment_padding > 0
+                && !built_models
+                    .iter()
+                    .any(|m| m.selected && m.state == ModelState::Complete)
+                && !fragment_outcomes
+                    .iter()
+                    .any(|o| o.status == "padded_validated")
+            {
+                if let Some(chain) = gm2_tools::gene_annotation::chain::scaffold_chain(
+                    &built_models,
+                    &planned_chains,
+                    max_intron,
+                    |a, b| reads.edge(a, b).warning(),
+                ) {
+                    let mut dna = String::new();
+                    for (part, &index) in chain.models.iter().enumerate() {
+                        let model = &built_models[index];
+                        let gap = if part == 0 { 0 } else { fragment_padding };
+                        dna.extend(std::iter::repeat_n('N', gap));
+                        let start = dna.len();
+                        // GeneModel.gene is the observed span in transcription order.
+                        dna.push_str(&model.gene);
+                        let source = model.genomic_interval;
+                        let query = model.query_interval_aa;
+                        writeln!(scaffold_manifest, "{sample}\t{family}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{start}\t{}\t{gap}\treference_ordered_unvalidated",
+                            chain.protein, part+1, model.candidate_id, model.strand.as_char(),
+                            source.start, source.end, query.start, query.end, dna.len())?;
+                    }
+                    let directory = out.join("fragment_scaffolds");
+                    fs::create_dir_all(&directory)?;
+                    append_fasta(&directory.join(format!("{family}.fasta")),
+                        &format!("{sample}|{family}|reference_ordered_unvalidated reference={} parts={} padding_nt={fragment_padding}",chain.protein,chain.models.len()),
+                        &dna)?;
+                }
+            }
             let mut model_numbers: BTreeMap<String, usize> = BTreeMap::new();
             let model_names: Vec<String> = built_models
                 .iter()
@@ -2693,16 +2757,21 @@ fn annotate_with_reads(
                     outcome.reason,
                 )?;
             }
+            // Synthetic joins and rejected inputs cannot supply local exon bases.
             let observed_candidates = candidate_map
-                .values()
+                .iter()
+                .filter(|(key, (id, _))| !key.starts_with("TSKPAD") && searched.contains(id))
+                .map(|(_, record)| record)
                 .map(|(id, dna)| (id.clone(), dna.clone()))
                 .collect();
+            let msa = sco_rebuild::alignment(&out, &family, &protein_sequences)?;
             let mut recovered =
-                gm2_tools::gene_annotation::exon_recovery::reconstruct_with_candidates(
+                gm2_tools::gene_annotation::exon_recovery::reconstruct_with_alignment(
                     &built_models,
                     &protein_sequences,
                     sco_reference.as_deref(),
                     &observed_candidates,
+                    msa.as_ref(),
                 )
                 .map_err(|message| {
                     io::Error::new(io::ErrorKind::InvalidInput, format!("{family}: {message}"))
@@ -2719,7 +2788,18 @@ fn annotate_with_reads(
                 &recovered.sequence,
             )?;
             sco_manifest.write_all(sco_rebuild::row(&sample, &family, &recovered).as_bytes())?;
-            sco_rebuild::write_masks(&out, &family, &sample, &recovered)?;
+            sco_rebuild::write_evidence(&out, &family, &sample, &recovered)?;
+            if let Some(msa) = msa {
+                sco_rebuild::write_aligned(
+                    &out,
+                    &family,
+                    &sample,
+                    &built_models,
+                    &observed_candidates,
+                    &msa,
+                    &recovered,
+                )?;
+            }
             for (source, map) in &recovered.maps {
                 writeln!(
                     projection_manifest,
@@ -2922,6 +3002,7 @@ fn annotate_with_reads(
     multi.flush()?;
     padded_audit.flush()?;
     chain_manifest.flush()?;
+    scaffold_manifest.flush()?;
     read_manifest.flush()?;
     join_sources.flush()?;
     read_summary.flush()?;
@@ -3429,7 +3510,38 @@ fn main() -> io::Result<()> {
     if command == "--help" || command == "-h" {
         usage();
     }
+    if command == "recover-sco" && options.iter().any(|v| v == "--help" || v == "-h") {
+        println!("gene_workflow recover-sco --annotation DIR --input DIR --out NEW_DIR [--threads N] [--sco-mode standard|sensitive --rescue-reads-root DIR] [--rescue-panel DIR] [--sco-library TSV]\nSensitive requires both a panel and a paired library table. Without --sco-mode this component preserves legacy replay. For the default Standard preset use tipseek sco --help.");
+        return Ok(());
+    }
     let options = parse_options(options);
+    if command == "recover-sco" {
+        for (key, values) in &options {
+            if !matches!(
+                key.as_str(),
+                "--annotation"
+                    | "--input"
+                    | "--out"
+                    | "--threads"
+                    | "--sco-reference"
+                    | "--sco-backbone-manifest"
+                    | "--minimum-coverage"
+                    | "--complete-coverage"
+                    | "--reads-root"
+                    | "--rescue-reads-root"
+                    | "--rescue-panel"
+                    | "--sco-library"
+                    | "--sco-mode"
+            ) || values.len() != 1
+                || values[0].is_empty()
+                || values[0].starts_with("--")
+            {
+                return Err(io::Error::other(format!(
+                    "unknown, repeated or invalid recover-sco option {key}"
+                )));
+            }
+        }
+    }
     match command.as_str() {
         "classify" => classify(
             option_path(&options, "--reference"),
@@ -3507,7 +3619,28 @@ fn main() -> io::Result<()> {
                 minimum_coverage: option_fraction(&options, "--minimum-coverage", 0.20),
                 complete_coverage: option_fraction(&options, "--complete-coverage", 0.80),
             },
-            optional_path(&options, "--reads-root").as_deref(),
+            sco_rebuild::ReadInputs {
+                mode: match options
+                    .get("--sco-mode")
+                    .and_then(|v| v.first())
+                    .map(|v| v.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    None | Some("p2") => sco_rebuild::Mode::P2,
+                    Some("p3a") => sco_rebuild::Mode::P3a,
+                    Some("standard" | "p3") => sco_rebuild::Mode::P3,
+                    Some("p3c") => sco_rebuild::Mode::P3c,
+                    Some("sensitive" | "p3d") => sco_rebuild::Mode::P3d,
+                    _ => {
+                        eprintln!("expected --sco-mode standard|sensitive");
+                        usage()
+                    }
+                },
+                audit: optional_path(&options, "--reads-root").as_deref(),
+                rescue: optional_path(&options, "--rescue-reads-root").as_deref(),
+                panel: optional_path(&options, "--rescue-panel").as_deref(),
+                library: optional_path(&options, "--sco-library").as_deref(),
+            },
         ),
         "annotate" => annotate_with_reads(
             option_path(&options, "--input"),
