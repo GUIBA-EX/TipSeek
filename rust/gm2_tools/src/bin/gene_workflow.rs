@@ -22,6 +22,7 @@ use gm2_tools::gene_annotation::{
 
 const FASTA_EXTENSIONS: &[&str] = &["fa", "fas", "fasta"];
 
+use gm2_tools::gene_annotation::reads::ReadPool;
 #[path = "../gene_annotation/family_scheduler.rs"]
 mod family_scheduler;
 #[path = "../gene_annotation/miniprot_batch.rs"]
@@ -1666,7 +1667,7 @@ fn annotate_with_reads(
     flank: usize,
     fragment_padding: usize,
     shadow_executable: Option<PathBuf>,
-    reads_root: Option<PathBuf>,
+    reads_root: Option<ReadPool>,
     sco_reference: Option<String>,
 ) -> io::Result<()> {
     let workers = threads
@@ -1684,7 +1685,7 @@ fn annotate_with_reads(
     if let Some(proteins) = external_proteins.as_deref() {
         inputs.push(proteins);
     }
-    if let Some(root) = reads_root.as_deref() {
+    if let Some(root) = reads_root.as_ref().map(ReadPool::root) {
         if !root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -1743,7 +1744,7 @@ fn annotate_with_reads(
             flank,
             fragment_padding,
             shadow_executable.as_deref(),
-            reads_root.as_deref(),
+            reads_root.as_ref(),
             sco_reference.as_deref(),
         );
     }
@@ -1984,8 +1985,8 @@ fn annotate_with_reads(
             }
             let family_raw = raw_dir.join(&sample).join(&family);
             fs::create_dir_all(&family_raw)?;
-            let reads = gm2_tools::gene_annotation::reads::PairAudit::load(
-                reads_root.as_deref(),
+            let reads = gm2_tools::gene_annotation::reads::PairAudit::load_from(
+                reads_root.as_ref(),
                 &sample,
                 &family,
                 &candidate_map,
@@ -3720,7 +3721,7 @@ fn main() -> io::Result<()> {
             options
                 .contains_key("--exonerate-shadow")
                 .then(|| PathBuf::from("exonerate-rs")),
-            optional_path(&options, "--reads-root"),
+            optional_path(&options, "--reads-root").map(ReadPool::new),
             options
                 .get("--sco-reference")
                 .and_then(|v| v.first())
@@ -4090,7 +4091,7 @@ mod tests {
             0,
             100,
             None,
-            Some(root.clone()),
+            Some(ReadPool::new(root.clone())),
             None,
         );
         assert!(result.is_err());

@@ -16,9 +16,9 @@ Each sample listed in the input table gets a folder under the output directory.
 
 **uce_filter_summary.tsv**: Per-locus audit table for adaptive selection. `selection_mode` is `pass-through`, `core`, `rescue`, or `legacy-fallback`; eligible/selected fragments, 64-bin breadth, the core target, and left/right edge candidates and retained counts are reported.
 
-**filtered_pe**: Broad first-pass per-locus reads used by `gene`, `exon`, and `--legacy-uce-filter`; normally removable after refiltering.
+**filtered_pe** holds first-pass reads for Gene, Exon and legacy UCE. For Gene and Exon with `--read-storage tsr`, each sample has one `reads.tsr`. Keep this directory through assembly, Exon annotation, SCO recovery and any planned FASTQ export.
 
-**filtered**: Final per-locus assembly reads. `gene` and `exon` write it after refiltering; default UCE writes interleaved paired-end FASTQ directly from the fused UCEFilter. Paired mates are retained together.
+**filtered** holds the reads selected for assembly. Gene and Exon with TSR write a selection bitmap, `reads.keep`, which requires the matching `filtered_pe/reads.tsr` for assembly or export. The default UCE workflow writes interleaved paired FASTQ directly.
 
 **alignment_shadow.tsv**: Per-mate internal alignment evidence produced only with `--uce-alignment-shadow`, including identity, overlap, linked-mate, terminal, and reference-coordinate fields. **alignment_shadow_summary.tsv** contains per-locus counts and 64-bin breadth. Initial evidence is also preserved as `alignment_shadow_initial*.tsv`; rescue evidence is stored under the corresponding `uce_rescue_round_N/`.
 

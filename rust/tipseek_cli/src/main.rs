@@ -88,6 +88,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--log-format",
     "--memory",
     "--assembly-mode",
+    "--read-storage",
     "-kf",
     "-s",
     "--step-size",
@@ -275,6 +276,7 @@ struct Options {
     samples: String,
     output: String,
     assembly_mode: String,
+    tsr: bool,
     workers: usize,
     worker_source: String,
     kf: String,
@@ -424,6 +426,26 @@ fn parse(args: &[String]) -> Result<Options, String> {
     }
     if assembly_mode == "exon" && !commands.is_empty() {
         return Err("--assembly-mode exon runs the complete exon workflow and cannot be combined with stage commands".into());
+    }
+    let tsr = match value(args, &["--read-storage"], "gm2")?.as_str() {
+        "gm2" => false,
+        "tsr" => true,
+        _ => return Err("--read-storage must be gm2 or tsr".into()),
+    };
+    if tsr
+        && (assembly_mode == "uce"
+            || commands
+                .iter()
+                .any(|c| !matches!(c.as_str(), "filter" | "refilter" | "assemble" | "gene")))
+    {
+        return Err("--read-storage tsr supports paired Gene and Exon workflows only".into());
+    }
+    if tsr
+        && commands.iter().any(|c| c == "filter")
+        && commands.iter().any(|c| c == "assemble")
+        && !commands.iter().any(|c| c == "refilter")
+    {
+        return Err("TSR assembly after filter requires refilter to generate reads.keep".into());
     }
     let assembler_implementation = value(args, &["--assembler-implementation"], "auto")?;
     let valid_implementation = match assembly_mode.as_str() {
@@ -620,6 +642,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         samples: value(args, &["-f"], "")?,
         output: value(args, &["-o"], "")?,
         assembly_mode,
+        tsr,
         workers,
         worker_source,
         kf: value(args, &["-kf"], default_kf)?,
@@ -2804,6 +2827,9 @@ fn execute_gene(
             "-lkd".into(),
             dictionary.display().to_string(),
         ]);
+        if opt.tsr {
+            args.extend(["--read-storage".into(), "tsr".into()]);
+        }
         if opt.assembly_mode == "exon" {
             args.extend(["--minimum-hit-span".into(), "28".into()]);
         }
@@ -2870,6 +2896,9 @@ fn execute_gene(
             "--max-size".into(),
             opt.size_limit.clone(),
         ];
+        if opt.tsr {
+            args.push("--write-keep".into());
+        }
         if sample.read2.is_some() {
             args.push("--use-gm2-format".into());
             if opt
@@ -2893,6 +2922,12 @@ fn execute_gene(
         )?;
     }
     if opt.commands.iter().any(|c| c == "assemble") {
+        if opt.tsr && !sample_dir.join("filtered/reads.keep").is_file() {
+            return Err(
+                "TSR assembly requires filtered/reads.keep. Run refilter --read-storage tsr first"
+                    .into(),
+            );
+        }
         let binary = "main_assembler-original-rust";
         let mut args = vec![
             "-r".into(),
@@ -6809,7 +6844,17 @@ fn cgroup_available_memory_mib() -> Option<u64> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE_MEMORY_MIB: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 fn effective_available_memory_mib() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(mib) = FIXTURE_MEMORY_MIB.get() {
+        return Some(mib);
+    }
+
     match (available_memory_mib(), cgroup_available_memory_mib()) {
         (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
         (Some(host), None) => Some(host),
@@ -7126,6 +7171,9 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
     } else {
         read_samples(&opt.samples, Path::new(&opt.output))?
     };
+    if opt.tsr && samples.iter().any(|s| s.read2.is_none()) {
+        return Err("--read-storage tsr requires paired FASTQ for every sample".into());
+    }
     if opt.checkpoint.is_none() {
         write_workflow_manifest(&opt, &samples)?;
     }
@@ -7439,6 +7487,7 @@ Default: gene. Gene mode recovers and summarizes family candidates. Exon mode\n 
 derives proteins from nucleotide family references by default, then adds\n               \
 protein-guided structural annotation. --gene-protein-reference optionally\n               \
 overrides matching families with .faa files. UCE mode uses its independent workflow.\n\n\
+--read-storage gm2|tsr  Paired Gene and Exon storage (default gm2). TSR uses reads.keep after refilter.\n  export-fastq --sample DIR -o DIR  Export selected TSR reads to a new directory.\n\n\
 Parallelism:\n  \
 -p INT|auto  Shared CPU budget. The default is auto, which counts physical\n               \
 cores allowed by affinity/cpuset and caps them by cgroup or scheduler limits.\n               \
@@ -7481,10 +7530,50 @@ Detected auto budget: {workers} ({source})"
     );
 }
 
+fn export_fastq(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "Usage: tipseek export-fastq --sample SAMPLE_DIR -o OUTPUT_DIR";
+    if args.iter().any(|x| x == "--help" || x == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut sample = None;
+    let mut out = None;
+    for pair in args.chunks(2) {
+        match pair {
+            [k, v] if k == "--sample" && sample.is_none() && !v.is_empty() => {
+                sample = Some(Path::new(v))
+            }
+            [k, v] if k == "-o" && out.is_none() && !v.is_empty() => out = Some(v),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let root = sample.ok_or(USAGE)?;
+    run(
+        &components()?,
+        "main_refilter_new",
+        &[
+            "-qd".into(),
+            root.join("filtered_pe").display().to_string(),
+            "--export-keep".into(),
+            root.join("filtered/reads.keep").display().to_string(),
+            "-o".into(),
+            out.ok_or(USAGE)?.to_owned(),
+        ],
+    )
+}
+
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.first().is_some_and(|s| s == "sco") {
-        return match sco::execute(&args[1..]) {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("sco" | "export-fastq")
+    ) {
+        let result = if args[0] == "sco" {
+            sco::execute(&args[1..])
+        } else {
+            export_fastq(&args[1..])
+        };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Error: {error}");
@@ -7508,7 +7597,7 @@ fn main() -> ExitCode {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("TipSeek {} | --version [--verbose] | --workflow-profile | --resume (verify/retry UCE samples) | --memory 6G | --uce-flank-stats | --cleanup-intermediates --cleanup-dry-run",env!("CARGO_PKG_VERSION"));
         match args.first().map(String::as_str) {
-            Some("filter")=>println!("filter: -kf INT -s INT --assembly-mode gene|exon|uce. UCE requires independent R1 and R2 files. Native UCE filter assemble supports --resume, --memory 6G, --workflow-profile and --uce-flank-stats."),
+            Some("filter")=>println!("filter: -kf INT -s INT --assembly-mode gene|exon|uce. --read-storage gm2|tsr for paired Gene and Exon workflows. UCE requires independent R1 and R2 files. Native UCE filter assemble supports --resume, --memory 6G, --workflow-profile and --uce-flank-stats."),
             Some("assemble")=>println!("assemble: -ka INT --assembly-mode gene|exon|uce --uce-rescue-rounds 1|2"),
             Some("population")=>println!("population: --engine pseudoref|panref|panrefv2 --population-start-at STAGE"),
             Some("mito")=>println!("mito: -r REFERENCE.gb -f SAMPLES -o OUTPUT --max-reads INT"),
@@ -7648,6 +7737,39 @@ mod tests {
         assert_eq!(parse_cpu_max("50000 100000"), Some(1));
         assert_eq!(parse_cpu_cfs("-1", "100000"), None);
         assert_eq!(parse_cpu_cfs("1200000", "100000"), Some(12));
+    }
+
+    #[test]
+    fn tsr_is_opt_in_for_paired_gene_stages() {
+        let options = |args: &str| {
+            parse(
+                &args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert!(!options("filter").unwrap().tsr);
+        assert!(
+            options("--assembly-mode exon --read-storage tsr")
+                .unwrap()
+                .tsr
+        );
+        for stages in ["", "filter refilter assemble", "refilter", "assemble"] {
+            assert!(
+                options(&format!("{stages} --read-storage tsr"))
+                    .unwrap()
+                    .tsr
+            );
+        }
+        assert!(options("filter refilter --read-storage tsr").unwrap().tsr);
+        for args in [
+            "filter --read-storage invalid",
+            "filter --assembly-mode uce --read-storage tsr",
+            "filter assemble --read-storage tsr",
+        ] {
+            assert!(options(args).is_err(), "{args}");
+        }
     }
 
     #[test]
@@ -8336,17 +8458,18 @@ mod tests {
         env::set_var("GM2_COMPONENT_DIR", &components);
         env::set_var("GM2_CAPTURE", &capture);
         env::remove_var("GM2_FAIL_MATCH");
-        for (workers, expected_filter_threads, mut expected_assembler_threads) in [
-            (1, 1, vec![1, 1]),
-            (2, 1, vec![2, 2]),
-            (4, 1, vec![2, 2]),
-            // Once both filters release their 2-unit reservations, the first
-            // ready assembler may consume the six available budget units;
-            // the remaining job receives the normal 4-thread share.
-            (8, 1, vec![4, 6]),
+        // Host free memory fluctuates on shared runners. Exercise both a full
+        // budget and the seven-unit cap seen on a memory-limited macOS runner.
+        for (workers, memory_mib, expected_assembler_threads) in [
+            (1, 8192, vec![1, 1]),
+            (2, 8192, vec![2, 2]),
+            (4, 8192, vec![2, 2]),
+            (8, 8192, vec![4, 6]),
+            (8, 3790, vec![3, 5]),
         ] {
+            FIXTURE_MEMORY_MIB.set(Some(memory_mib));
             fs::write(&capture, "").unwrap();
-            let output = root.join(format!("output_p{workers}"));
+            let output = root.join(format!("output_p{workers}_m{memory_mib}"));
             let result = parse(&[
                 "filter".into(),
                 "assemble".into(),
@@ -8365,6 +8488,7 @@ mod tests {
                 output.display().to_string(),
             ])
             .and_then(execute_with_status);
+            FIXTURE_MEMORY_MIB.set(None);
             result.unwrap();
             let manifest = fs::read_to_string(output.join("workflow_manifest.tsv")).unwrap();
             assert!(manifest.contains("schema_version\t1\n"));
@@ -8383,9 +8507,7 @@ mod tests {
                 .filter(|line| line.starts_with("main_assembler-rust\t"))
                 .collect::<Vec<_>>();
             assert_eq!(filters.len(), 2, "-p {workers}: {calls}");
-            assert!(filters
-                .iter()
-                .all(|line| { line.contains(&format!("--threads {expected_filter_threads}")) }));
+            assert!(filters.iter().all(|line| line.contains("--threads 1 ")));
             assert_eq!(assemblers.len(), 2, "-p {workers}: {calls}");
             let mut actual_assembler_threads = assemblers
                 .iter()
@@ -8398,7 +8520,6 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             actual_assembler_threads.sort_unstable();
-            expected_assembler_threads.sort_unstable();
             assert_eq!(
                 actual_assembler_threads, expected_assembler_threads,
                 "-p {workers}: {calls}"

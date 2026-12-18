@@ -14,3 +14,4 @@ ahash = "0.8"
 sha2 = "0.10"
 libc = "0.2"
 memmap2 = "0.9"
+tipseek_read_store = { path = "../tipseek_read_store" }

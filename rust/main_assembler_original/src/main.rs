@@ -13,6 +13,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use tipseek_read_store::{Columns, Keep, Store, FILE_NAME, KEEP_FILE};
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -337,6 +338,10 @@ fn read_sequences(path: &Path, fasta: bool, preserve_boundaries: bool) -> io::Re
         }
         sequences
     };
+    normalize_reads(raw, preserve_boundaries)
+}
+
+fn normalize_reads(raw: Vec<String>, preserve_boundaries: bool) -> io::Result<Vec<String>> {
     if !preserve_boundaries {
         return Ok(raw
             .into_iter()
@@ -1337,26 +1342,68 @@ fn write_read_trace(trace_root: &Path, key: &str, reads: &[String], k: usize) ->
     Ok(())
 }
 
-fn process_locus(args: &Args, key: &str, ref_path: &Path) -> io::Result<(String, String, u32)> {
+fn selected_reads(keep: &Keep, id: usize, preserve_boundaries: bool) -> io::Result<Vec<String>> {
+    let mut reads = Vec::new();
+    keep.visit(id, |_, _, seq, _| {
+        let text = std::str::from_utf8(seq)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid TSR sequence"))?;
+        reads.push(text.to_owned());
+        Ok(())
+    })?;
+    normalize_reads(reads, preserve_boundaries)
+}
+
+fn selection(sample: &Path) -> io::Result<Option<Keep>> {
+    let filtered = sample.join("filtered");
+    let path = filtered.join(KEEP_FILE);
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(_) => (),
+    }
+    let pe = sample.join("filtered_pe");
+    tipseek_read_store::check_directory(&filtered)?;
+    if !tipseek_read_store::present(&pe)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reads.keep requires filtered_pe/reads.tsr",
+        ));
+    }
+    tipseek_read_store::check_directory(&pe)?;
+    let store = Store::open(&pe.join(FILE_NAME), Columns::Sequences)?;
+    Keep::open(store, &path).map(Some)
+}
+
+fn process_locus(
+    args: &Args,
+    key: &str,
+    ref_path: &Path,
+    selected: Option<(&Keep, usize)>,
+) -> io::Result<(String, String, u32)> {
     let sample_dir = &args.output;
     let best_path = sample_dir.join("results").join(format!("{key}.fasta"));
 
     if best_path.exists() {
         return Ok((key.to_owned(), "skipped".to_owned(), 0));
     }
-    File::create(&best_path)?;
-    let fasta_path = sample_dir.join("filtered").join(format!("{key}.fasta"));
-    let fastq_path = sample_dir.join("filtered").join(format!("{key}.fq"));
-    let (read_path, fasta) = if fasta_path.exists() {
-        (fasta_path, true)
-    } else if fastq_path.exists() {
-        (fastq_path, false)
-    } else {
-        fs::remove_file(&best_path)?;
-        return Ok((key.to_owned(), "no filtered file".to_owned(), 0));
-    };
     let timer = profile::start(Stage::Reads);
-    let raw_reads = read_sequences(&read_path, fasta, args.exhaust_seeds)?;
+    let raw_reads = if let Some((keep, id)) = selected {
+        if !keep.has_output(id) {
+            return Ok((key.to_owned(), "no filtered file".to_owned(), 0));
+        }
+        selected_reads(keep, id, args.exhaust_seeds)?
+    } else {
+        let fasta_path = sample_dir.join("filtered").join(format!("{key}.fasta"));
+        let fastq_path = sample_dir.join("filtered").join(format!("{key}.fq"));
+        if fasta_path.exists() {
+            read_sequences(&fasta_path, true, args.exhaust_seeds)?
+        } else if fastq_path.exists() {
+            read_sequences(&fastq_path, false, args.exhaust_seeds)?
+        } else {
+            return Ok((key.to_owned(), "no filtered file".to_owned(), 0));
+        }
+    };
+    File::create(&best_path)?;
     let (reads, slice_len) = make_reads_dict(&raw_reads);
     if reads.is_empty() {
         fs::remove_file(&best_path)?;
@@ -1612,12 +1659,25 @@ fn main() -> io::Result<()> {
     fs::create_dir_all(args.output.join("contigs_all"))?;
     let started = Instant::now();
     let refs = fasta_files(&args.reference)?;
+    let keep = selection(&args.output)?;
+    let index = keep.as_ref().map(Keep::index).unwrap_or_default();
+    if keep.is_some()
+        && (index.len() != refs.len()
+            || refs
+                .iter()
+                .any(|(name, _)| !index.contains_key(name.as_str())))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "TSR reference family mismatch",
+        ));
+    }
     let mut results = BTreeMap::new();
     for (key, path) in &refs {
-        if let Ok((name, status, value)) = process_locus(&args, key, path) {
-            if status != "skipped" {
-                results.insert(name, (status, value));
-            }
+        let selected = keep.as_ref().map(|k| (k, index[key.as_str()]));
+        let (name, status, value) = process_locus(&args, key, path, selected)?;
+        if status != "skipped" {
+            results.insert(name, (status, value));
         }
     }
     let mut output = File::create(args.output.join("result_dict.txt"))?;

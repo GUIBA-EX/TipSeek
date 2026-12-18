@@ -44,6 +44,7 @@ struct Args {
     get_reverse: bool,
     use_composition_pattern: bool,
     mode: u8,
+    tsr: Option<tipseek_read_store::Options>,
     fallback_kmers: Vec<usize>,
     minimum_hit_span: usize,
     link_rad_arms: bool,
@@ -65,6 +66,7 @@ impl Default for Args {
             get_reverse: false,
             use_composition_pattern: false,
             mode: 0,
+            tsr: None,
             fallback_kmers: Vec::new(),
             minimum_hit_span: 0,
             link_rad_arms: false,
@@ -90,6 +92,9 @@ fn print_help() {
          -gr           Index reverse-complement reference k-mers\n\
          -lb           Accept the legacy composition-pattern option\n\
          -m INT        Mode 0..5 (default: 0)\n\
+         --read-storage gm2|tsr Paired FASTQ storage for mode 5 (default: gm2)\n\
+         --tsr-quality raw|lz4|zstd  Lossless quality column (default: zstd)\n\
+         --tsr-share-min INT    Minimum family hits to share a pair (default: 9, 0 disables)\n\
          --minimum-hit-span INT  Require this span of exact anchors per target (0 disables)\n\
          --fallback-kmer INT  Query this shorter k only when earlier tiers have no hit; repeatable\n\
          --link-rad-arms      Route a hit to its sibling __R1/__R2 arm\n\
@@ -125,6 +130,9 @@ fn parse_args(argv: Vec<String>) -> AppResult<Args> {
     }
 
     let mut parsed = Args::default();
+    let mut tsr_options = tipseek_read_store::Options::default();
+    let mut storage = None;
+    let mut tuned = false;
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -143,6 +151,26 @@ fn parse_args(argv: Vec<String>) -> AppResult<Args> {
                 parsed.mode = take_value(&argv, &mut i, "-m")?
                     .parse::<u8>()
                     .map_err(|_| "-m requires an integer from 0 to 5".to_string())?;
+            }
+            "--read-storage" => {
+                storage = Some(take_value(&argv, &mut i, "--read-storage")?);
+            }
+            "--tsr-share-min" => {
+                tuned = true;
+                tsr_options.share_min = parse_usize(
+                    take_value(&argv, &mut i, "--tsr-share-min")?,
+                    "--tsr-share-min",
+                )?;
+            }
+            "--tsr-quality" => {
+                use tipseek_read_store::Quality;
+                tuned = true;
+                tsr_options.quality = match take_value(&argv, &mut i, "--tsr-quality")?.as_str() {
+                    "zstd" => Quality::Zstd,
+                    "lz4" => Quality::Lz4,
+                    "raw" => Quality::Raw,
+                    _ => return Err("--tsr-quality must be raw, lz4 or zstd".into()),
+                };
             }
             "--minimum-hit-span" => {
                 parsed.minimum_hit_span = parse_usize(
@@ -215,6 +243,15 @@ fn parse_args(argv: Vec<String>) -> AppResult<Args> {
     }
     if parsed.mode != 2 && parsed.q1.is_empty() {
         return Err("at least one sequencing file is required".to_string());
+    }
+    if storage.is_some() && (parsed.mode != 5 || parsed.q2.is_empty()) {
+        return Err("--read-storage requires -m 5 with paired reads".into());
+    }
+    match storage.as_deref() {
+        Some("tsr") => parsed.tsr = Some(tsr_options),
+        None | Some("gm2") if tuned => return Err("TSR options require --read-storage tsr".into()),
+        None | Some("gm2") => (),
+        _ => return Err("--read-storage must be gm2 or tsr".into()),
     }
     Ok(parsed)
 }
@@ -2100,10 +2137,32 @@ fn run(args: Args) -> AppResult<()> {
     }
     let keep_text_lines = matches!(args.mode, 0 | 1 | 4);
     let filter_started = Instant::now();
+    let directory = args.output.join(&args.out_subdir);
+    let tsr_path = directory.join(tipseek_read_store::FILE_NAME);
+    let mut store = if let Some(options) = args.tsr {
+        if kind != FileKind::Fastq {
+            return Err("TSR requires paired FASTQ input".into());
+        }
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        tipseek_read_store::check_directory(&directory).map_err(|e| e.to_string())?;
+        Some(
+            tipseek_read_store::Writer::create(&tsr_path, &index.reference_names, options)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        if tipseek_read_store::present(&directory).map_err(|e| e.to_string())? {
+            return Err("reads.tsr already exists. Use a separate legacy output directory".into());
+        }
+        None
+    };
     let mut output = OutputManager::new(
         &args.output,
         &args.out_subdir,
-        &index.reference_names,
+        if store.is_some() {
+            &[]
+        } else {
+            &index.reference_names
+        },
         kind,
         args.mode,
     )?;
@@ -2165,7 +2224,18 @@ fn run(args: Args) -> AppResult<()> {
                         output.write_key(1, &record2)?;
                     }
                 }
-                let write_per_reference = matches!(args.mode, 0 | 4 | 5);
+                if let Some(writer) = store.as_mut() {
+                    writer
+                        .push(
+                            &collector.hits,
+                            [
+                                (&record1.sequence, &record1.quality),
+                                (&record2.sequence, &record2.quality),
+                            ],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                let write_per_reference = store.is_none() && matches!(args.mode, 0 | 4 | 5);
                 if write_per_reference {
                     encode_record_into(&record1, args.mode == 5, &mut encoded1)?;
                     if has_record2 {
@@ -2209,6 +2279,9 @@ fn run(args: Args) -> AppResult<()> {
     }
 
     output.flush()?;
+    if let Some(writer) = store {
+        writer.finish().map_err(|e| e.to_string())?;
+    }
     write_read_counts(&args.output, &index.reference_names, &counts)?;
     logger.log(&format!(
         "Filtering took {:.3} seconds.",

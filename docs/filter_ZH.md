@@ -20,6 +20,24 @@ FASTQ/FASTA + 每 locus 一个参考 FASTA
 
 在 `gene`、`exon` 与 `--legacy-uce-filter` 路径中，只要一对 reads 中任一 mate 命中，该 paired fragment 的两端都会保留。核心区命中可因此携带另一端的侧翼变异信息。默认 UCE 的 paired-fragment 规则由 `ucefilter` 在同一次扫描中执行。profiling 只使用首次招募，不运行 `refilter`。
 
+## 可选的双端读段存储
+
+Gene 和 Exon 模式默认使用 GM2。双端 FASTQ 样本可通过 `--read-storage tsr` 启用紧凑存储。样本调度和进程分配保持不变。
+
+```bash
+tipseek --assembly-mode gene --read-storage tsr -f samples.tsv -r refs -o run -p 4
+tipseek export-fastq --sample run/1_Hx50 -o export/Hx50
+```
+
+第一条命令执行 Gene 全流程。第二条独立命令按需导出通过复筛的 FASTQ，样本目录名请替换为实际名称，导出目录需为空或尚未创建。也可分别运行 `filter`、`refilter` 和 `assemble`，各阶段沿用同一个 `--read-storage tsr` 选项。
+
+- 每个样本的 `filtered_pe/reads.tsr` 保存双端序列、质量和家族内的分配顺序。`filtered/reads.keep` 保存每个家族的复筛决定。联动双端时每对一位，允许单端保留时每对两位。
+- **组装和导出都需要这两个文件。** 保留样本目录名、参考家族集合和两个文件的相对位置。计划稍后导出时请勿使用 `--cleanup-intermediates`。切换格式或更换数据请使用新的输出目录。
+- 复筛和组装只读取序列。导出时再解码质量值，按 GM2 的家族内编号还原 `read_N/1` 和 `read_N/2`。原始 FASTQ 名称和加号行不在保存范围内。
+- 不提供存储选项时，Gene 和 Exon 仍使用 GM2 和复筛 FASTQ。没有位图时组装器沿用原 FASTA/FASTQ 入口。混放不同格式、位图损坏或来源不匹配会报错。
+- [Exon 注释和 SCO 重建](exon_ZH.md)按样本识别 TSR 或成对的 GM2、FASTQ。它们使用首次招募的全部家族读段，无需复筛位图。Sensitive 还会读取原始文库。
+- 直接使用组件时，`MainFilterNew` 采用 `-m 5 -subdir filtered_pe --read-storage tsr`。支持 `--tsr-quality zstd|lz4|raw` 和 `--tsr-share-min N`，默认 Zstd 1、门槛 9、共享区上限 12 MiB，门槛 0 关闭共享。`main_refilter_new` 加 `--write-keep` 生成位图，省略则直接输出 FASTQ。用 `-qd filtered_pe --export-keep filtered/reads.keep -o export` 导出。详见 [TSR 格式](development/tsr-v1.md)。
+
 ## 输入与参考
 
 - 样本表是 tab 分隔的 `sample<TAB>R1<TAB>R2`；单端样本可省略 R2。每个非注释行必须恰为两列或三列，规范化后的样本名必须唯一，且列出的 reads 文件必须存在。
@@ -56,8 +74,8 @@ k 不超过 64 时，Refilter 一次扫描同时构建正反链参考键。窗�
 ## 输出与检查
 
 - `ref_reads_count_dict.txt`：首次招募的逐 locus read 数。
-- `filtered_pe/`：首次招募 reads；refilter 成功后通常可清理。
-- `filtered/`：refilter 后交给组装器的 reads。
+- `filtered_pe/`：首次招募的读段。请保留到组装、导出及计划中的 SCO 重建全部完成。
+- `filtered/`：复筛后的读段或 TSR 过滤位图。
 - `filtered/large_files/` 暂存中间读段。单独调用 Refilter 时可用 `--keep-temporaries` 保留这些文件。
 
 某个 locus 没有 reads 并不等于生物学上缺失。应同时检查参考距离、`-kf`、`-s`、测序深度和 `ref_reads_count_dict.txt`。若大量 locus 同时为零，优先检查参考目录、样本表路径和输入 reads 格式。

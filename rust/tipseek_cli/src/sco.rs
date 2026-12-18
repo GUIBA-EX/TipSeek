@@ -5,7 +5,7 @@ use std::path::Path;
 
 const HELP: &str = "Usage: tipseek sco --run DIR -o NEW_DIR [--mode standard|sensitive] [-p INT|auto]
 
-Standard (default) reuses the per-family paired reads in DIR/<sample>/filtered_pe.
+Standard (default) reads TSR, GM2 or paired FASTQ from DIR/<sample>/filtered_pe.
 Sensitive also checks other protein references and scans each full paired library.
   --panel DIR     Nucleotide family FASTAs (required for Sensitive, optional for Standard)
   --library TSV   Sensitive only. Header: sample<TAB>read1<TAB>read2

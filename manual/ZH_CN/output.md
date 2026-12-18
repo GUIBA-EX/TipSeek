@@ -16,9 +16,9 @@
 
 **uce_filter_summary.tsv**：逐 locus 自动选择审计表。`selection_mode` 为 `pass-through`、`core`、`rescue` 或 `legacy-fallback`；同时报告合格/已选 fragment、64-bin breadth、核心目标以及左右端候选与保留数。
 
-**filtered_pe**：`gene`、`exon` 与 `--legacy-uce-filter` 的宽松首次逐 locus 招募结果；refilter 成功后通常可清理。
+**filtered_pe** 保存 Gene、Exon 和旧版 UCE 流程的首次招募读段。Gene 和 Exon 启用 `--read-storage tsr` 后，每个样本在该目录下生成一份 `reads.tsr`。请在组装、Exon 注释、SCO 重建和需要的 FASTQ 导出全部完成后再清理。
 
-**filtered**：最终交给组装器的逐 locus reads。`gene` 与 `exon` 在 refilter 后写入；默认 UCE 由融合 UCEFilter 直接写入 interleaved paired-end FASTQ。paired mates 始终作为整体保留。
+**filtered** 保存供组装使用的复筛结果。启用 TSR 的 Gene 和 Exon 流程只写入筛选位图 `reads.keep`，组装和导出时需配合同一样本的 `filtered_pe/reads.tsr` 使用。默认 UCE 流程直接写入交错双端 FASTQ。
 
 **alignment_shadow.tsv**：仅在 `--uce-alignment-shadow` 下生成的逐 mate 内部比对证据，包括 identity、overlap、linked-mate、terminal 和参考坐标。**alignment_shadow_summary.tsv** 是对应的 per-locus 计数与 64-bin breadth 汇总。初始结果另存为 `alignment_shadow_initial*.tsv`；rescue 证据保存在对应 `uce_rescue_round_N/`。
 

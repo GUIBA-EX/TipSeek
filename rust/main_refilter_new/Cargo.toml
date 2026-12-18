@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 ahash = "0.8"
 gm2_tools = { path = "../gm2_tools" }
+tipseek_read_store = { path = "../tipseek_read_store" }

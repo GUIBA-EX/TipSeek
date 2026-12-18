@@ -111,7 +111,7 @@ pub(super) fn annotate(
     flank: usize,
     fragment_padding: usize,
     shadow: Option<&Path>,
-    reads: Option<&Path>,
+    reads: Option<&ReadPool>,
     sco_reference: Option<&str>,
 ) -> io::Result<()> {
     let reference_files: BTreeMap<_, _> = sorted_directory_paths(references)?
@@ -222,7 +222,7 @@ pub(super) fn annotate(
                             flank,
                             fragment_padding,
                             shadow.map(Path::to_path_buf),
-                            reads.map(Path::to_path_buf),
+                            reads.cloned(),
                             sco_reference.map(str::to_owned),
                         );
                         FAMILY_BUDGET.with(|slot| slot.borrow_mut().take());
@@ -274,7 +274,7 @@ pub(super) fn annotate(
             flank,
             fragment_padding,
             shadow.map(Path::to_path_buf),
-            reads.map(Path::to_path_buf),
+            reads.cloned(),
             sco_reference.map(str::to_owned),
         );
     }

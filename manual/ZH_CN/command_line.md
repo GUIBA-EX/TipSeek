@@ -117,6 +117,17 @@ Standard 可选用 `--panel`，Sensitive 必须提供。面板每个家族一个
 
 `cli/tipseek sco --help` · [SCO](../../docs/exon_ZH.md#sco)
 
+### 2.4 双端 FASTQ 紧凑存储
+
+Gene 和 Exon 默认使用 `--read-storage gm2`。启用 [TSR](../../docs/filter_ZH.md) 时，在完整命令中加入 `--read-storage tsr`。若分步运行，请在初筛、复筛和组装时都传入该选项。切换格式时请使用新的输出目录。
+
+```bash
+cli/tipseek --assembly-mode exon --read-storage tsr -f samples.tsv -r family_references -o exon_out -p auto
+cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
+```
+
+第二条命令按需执行，样本目录名请替换为实际名称。导出使用 GM2 风格的家族内编号，需同时保留 `filtered_pe/reads.tsr` 和 `filtered/reads.keep`。SCO 自动识别存储格式，计划重建 SCO 时请勿使用 `--cleanup-intermediates`。Sensitive 还需原始双端文库。
+
 ## 3. 子命令与默认流程
 
 阶段子命令可按执行顺序列出；`mito`、`rad`、`population` 和 `te` 等独立流程会选择自己的固定计划：
@@ -124,6 +135,7 @@ Standard 可选用 `--panel`，Sensitive 必须提供。面板每个家族一个
 | 子命令 | 功能 |
 | --- | --- |
 | `sco` | 从 Exon 缓存重建 SCO，使用独立输出目录 |
+| `export-fastq` | 将 TSR 中通过复筛的读段按家族导出为 FASTQ |
 | `filter` | 根据参考 k-mer 从原始数据招募 reads |
 | `profiling` | 参考序列级 marker 支持；可选 ITS2 多拷贝恢复 |
 | `refilter` | 进一步分配和过滤每个 locus 的 reads |

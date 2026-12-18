@@ -59,6 +59,8 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$(cli/tipseek --version)" = "TipSeek ${GITHUB_REF_NAME#v}"
           fi
+      - name: Compare TSR and GM2 on paired reads
+        run: python3 scripts/validate_tsr.py
       - name: Check CLI entry point
         run: cli/tipseek -h
 

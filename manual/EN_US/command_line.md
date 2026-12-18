@@ -117,6 +117,17 @@ The panel is optional for Standard and required for Sensitive. Supply one nucleo
 
 `cli/tipseek sco --help` · [SCO](../../docs/exon_EN.md#sco)
 
+### 2.4 Compact storage for paired FASTQ
+
+Gene and Exon default to `--read-storage gm2`. To use [TSR](../../docs/filter_EN.md), add `--read-storage tsr` to the full run or to each separate filter, refilter and assembly step. Use a fresh directory when switching formats.
+
+```bash
+cli/tipseek --assembly-mode exon --read-storage tsr -f samples.tsv -r family_references -o exon_out -p auto
+cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
+```
+
+Export is optional. Use the actual sample directory name. Headers use GM2-style family-local numbers. Keep both `filtered_pe/reads.tsr` and `filtered/reads.keep` for export. SCO detects the read format automatically, so omit `--cleanup-intermediates` if you plan to reconstruct SCOs. Sensitive additionally requires the original paired library.
+
 ## 3. Subcommands and default workflows
 
 Stage subcommands can be listed in execution order. Standalone workflows such as `mito`, `rad`, `population`, and `te` select their own fixed plans:
@@ -124,6 +135,7 @@ Stage subcommands can be listed in execution order. Standalone workflows such as
 | Subcommand | Function |
 | --- | --- |
 | `sco` | Recover SCOs from an Exon cache into a separate directory |
+| `export-fastq` | Export selected paired or individual reads from a TSR sample as per-family FASTQ |
 | `filter` | Recruit reads using reference k-mers |
 | `profiling` | Reference-level marker support, with optional ITS2 multi-copy recovery |
 | `refilter` | Refine per-locus read assignment and filtering |

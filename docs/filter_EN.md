@@ -20,6 +20,24 @@ FASTQ/FASTA + one reference FASTA per locus
 
 In `gene`, `exon`, and `--legacy-uce-filter` routes, a hit in either mate retains the complete paired fragment. A core-mapping mate can therefore retain informative flank sequence from its partner. Default UCE applies the paired-fragment rule inside one `ucefilter` scan. Profiling uses the first recruitment only and does not run `refilter`.
 
+## Optional storage for paired reads
+
+Gene and Exon default to GM2. Select `--read-storage tsr` for paired FASTQ samples to reduce intermediate storage. Both modes use the same sample scheduling and process allocation.
+
+```bash
+tipseek --assembly-mode gene --read-storage tsr -f samples.tsv -r refs -o run -p 4
+tipseek export-fastq --sample run/1_Hx50 -o export/Hx50
+```
+
+The first command runs the Gene workflow. The optional second command exports selected FASTQ files. Replace the sample directory with your own and choose a new or empty export directory. For separate `filter`, `refilter` and `assemble` invocations, pass `--read-storage tsr` at each stage.
+
+- Each sample has a family-indexed `filtered_pe/reads.tsr` containing the original assignments and a `filtered/reads.keep` bitmap with the Refilter decisions. Linked mates use one bit per pair. Independently selected mates use two bits per pair.
+- **Keep both files for assembly and export.** Retain the sample directory name, reference family set and relative paths. Avoid `--cleanup-intermediates` if you plan to export later. Choose a new run directory when changing the input or storage format.
+- Refilter and assembly read sequences only. Export decodes the quality columns and reconstructs GM2-style names `read_N/1` and `read_N/2` from family-local ordinals. Original FASTQ headers and plus lines are omitted.
+- The default Gene and Exon workflows write GM2 and filtered FASTQ. Without a bitmap the assembler reads the existing FASTA/FASTQ files. Mixed formats, corrupt bitmaps and mismatched stores cause errors.
+- [Exon annotation and SCO recovery](exon_EN.md) detect TSR or paired GM2 or FASTQ per sample. They use all first-pass assignments without the bitmap. Sensitive also scans the original library.
+- Direct component use starts with `MainFilterNew -m 5 -subdir filtered_pe --read-storage tsr`. Optional settings are `--tsr-quality zstd|lz4|raw` and `--tsr-share-min N` (defaults Zstd 1, 9 families and a shared budget of 12 MiB, with threshold 0 disabling sharing). Use `main_refilter_new --write-keep` to save the bitmap or omit this flag to write FASTQ. Export with `-qd filtered_pe --export-keep filtered/reads.keep -o export`. See the [TSR format](development/tsr-v1.md).
+
 ## Inputs and references
 
 - The sample table is tab-separated: `sample<TAB>R1<TAB>R2`; omit R2 for single-end data. Each non-comment row must have exactly two or three columns, normalized sample names must be unique, and every listed read file must exist.
@@ -56,8 +74,8 @@ Set `TIPSEEK_REFILTER_PROFILE=1` before a run to print tab-separated `refilter_p
 ## Outputs and checks
 
 - `ref_reads_count_dict.txt`: first-pass read count per locus.
-- `filtered_pe/`: first-pass reads; normally removable after successful refiltering.
-- `filtered/`: refiltered reads supplied to the assembler.
+- `filtered_pe/`: first-pass reads. Keep these files through assembly, export and any planned SCO recovery.
+- `filtered/`: filtered reads or the TSR selection bitmap.
 - `filtered/large_files/` stages intermediate reads. The standalone Refilter option `--keep-temporaries` retains these files.
 
 Zero recruited reads do not by themselves demonstrate biological absence. Check reference divergence, `-kf`, `-s`, sequencing depth, and the count table. If many loci are simultaneously zero, first check the reference directory, sample-table paths, and input format.

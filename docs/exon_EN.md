@@ -143,7 +143,13 @@ The Ns mark an unknown interval that may include intronic or missing coding sequ
 
 Only new unanchored components (`assembler_seed_position=-2`) undergo a six-frame protein screen: one ungapped 10-aa window with at least eight matches and at least four distinct residues in each window. Rejected candidates remain in the input and receive `protein_screen_rejected`; anchored candidates bypass this screen. This conservatively excludes isolated low-complexity or shorter continuous coding evidence, not proof that it is noncoding.
 
-Annotation automatically reads the workflow's `sample/filtered_pe/family_1,2` files. `--gene-reads-root` selects another workflow directory (underlying annotate option: `--reads-root`). Paired GM2 and FASTQ, including gzip, are supported. FASTQ names and counts must agree; GM2 lacks original names and relies on the producing workflow's preserved mate order. Missing files are explicitly unavailable; missing one mate or inconsistent pairing is an error.
+Annotation uses all first-pass pairs in each sample’s `filtered_pe/` directory. The default is GM2. For paired FASTQ input, select [compact TSR storage](filter_EN.md) when starting the Exon workflow.
+
+```bash
+tipseek --assembly-mode exon --read-storage tsr -f samples.tsv -r refs -o exon_output -p 4
+```
+
+For separate annotation, point `--gene-reads-root` at the original workflow directory (`gene_workflow annotate --reads-root`). Each sample uses `reads.tsr` if present. Otherwise TipSeek reads paired GM2 or FASTQ files, including gzip-compressed FASTQ. FASTQ names and counts must match. GM2 relies on the original mate order. Families without reads are marked `reads_unavailable`. Missing mates, inconsistent pairs or mixed TSR and legacy files cause errors.
 
 A family-wide index audits original contigs once. Only unique, full-length ungapped placements of reads ≥90 nt with ≤4 substitutions and a ≥2-substitution advantage over the runner-up count. Repetitive or overflowing searches remain unassigned. Coordinate-identical pairs are deduplicated. Both ends must be entirely exonic and inward after orienting the source fragments. Two distinct low-mismatch pairs give `paired_read_support`, which is not proof of physical linkage. No bridge is merely insufficient evidence, particularly across long introns.
 
@@ -293,7 +299,7 @@ From v1.6.11, give manual `recover-sco` runs a fresh, separate output directory.
 
 ### Read recovery shared by both modes
 
-Family pairs are stored in `<run>/<sample>/filtered_pe/<family>_{1,2}` with .gm2, .fq, .fastq, .fq.gz or .fastq.gz extensions. Missing mates, mismatched records and missing sample read directories fail replay. Families without supporting reads retain existing calls or all Ns.
+Standard and Sensitive automatically detect `<run>/<sample>/filtered_pe/reads.tsr` or paired `<family>_{1,2}` files (.gm2, .fq, .fastq, .fq.gz or .fastq.gz) in that directory. Both modes read all first-pass assignments without the assembly bitmap `reads.keep` or a FASTQ export. Sensitive also requires the original paired library via `--library`. Omit `--cleanup-intermediates` during Exon runs intended for SCO recovery. Missing sample directories, missing mates and mismatched pairs cause errors. Families without supporting reads retain existing calls or all Ns.
 
 1. Search both mates in six frames for exact peptides overlapping missing codons. Require unique five-residue end anchors, at least five distinct amino acids and agreement with existing bases. Exclude competing frame placements. Six or seven residues require flanking AG and GT, eight or nine require at least one boundary.
 2. Place 18 nt words at fixed coding coordinates. Count at most one vote per pair and projected start. Short-only words require two starts, others three. Adjacent words must overlap by 15 identical bases to form a local assembly. Conflicting branches break paths. Keep previously called and conflict-masked sites unchanged. The reference defines coordinates but contributes no nucleotide sequence.

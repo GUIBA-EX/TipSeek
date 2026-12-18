@@ -151,7 +151,13 @@ N 是未知区间的占位符。它可能覆盖内含子或缺失的编码区，
 
 无参考核苷酸种子的图片段不会跨分叉猜测连接，来源在 `candidate_assembly.tsv` 中标为 `assembler_seed_position=-2`。仅此类新增候选先做六读框蛋白预筛：至少一个 10 aa 窗口有 8 个一致残基，双方窗口均至少含 4 种氨基酸。未通过的候选记录为 `protein_screen_rejected`，原序列保留在 gene 候选文件；原有参考锚定候选不受该预筛影响。这会保守地放弃只有低复杂度或不足 10 aa 连续编码证据的独立救援片段，不等同于证明该片段非编码。
 
-默认从工作流输出下的 `样本/filtered_pe/家族_1、_2` 读取配对 reads；分开运行注释时可用 `--gene-reads-root` 指向原工作流目录（底层 `gene_workflow annotate --reads-root`）。支持本流程成对输出的 GM2，以及匹配名称/数量的双端 FASTQ，包括 gzip；GM2 不含原始名称，只能检查数量并依赖生产步骤保留的配对顺序。没有文件时记为 `reads_unavailable`，不会假装验证通过；缺失单侧或 FASTQ 配对不一致时报错。
+注释默认从每个样本的 `filtered_pe/` 读取首次招募的全部配对读段。双端 FASTQ 输入可在 Exon 全流程中选择 [TSR 紧凑存储](filter_ZH.md)，默认仍使用 GM2。
+
+```bash
+tipseek --assembly-mode exon --read-storage tsr -f samples.tsv -r refs -o exon_output -p 4
+```
+
+单独注释时可用 `--gene-reads-root` 指向原工作流目录（底层为 `gene_workflow annotate --reads-root`）。程序按样本识别 `reads.tsr`，没有 TSR 时读取家族级双端 GM2 或 FASTQ（可用 gzip 压缩 FASTQ）。FASTQ 会检查配对名称和数量。GM2 依赖写入时的配对顺序。无读段时记为 `reads_unavailable`，缺失单侧、配对不一致或混放 TSR 和旧格式时会报错。
 
 检查在一个家族的所有原始候选上只建立一次索引，不将 reads 比对到人工 N 边界。当前采用保守的全长、无 indel 比对：reads 至少 90 nt，最多 4 个替换，且与次优位置至少差 2 个替换。重复种子或搜索超限不判断唯一性。相同位置和方向的 read pair 去重；用于连接判断的两端都必须完全处于各来源的外显子内，并在定向片段中相向。至少两个不同位置的低错配 pair 记为 `paired_read_support`，仍不是物理连接证明。没有桥接短 reads 时记为证据不足，不因超长内含子无法跨越就判错。
 
@@ -321,7 +327,7 @@ reads 支持检查允许 read 含 N，但每个 N 消耗一个不匹配，不能
 
 ### 两种模式共用的读段补回
 
-家族读段位于 `<run>/<样本>/filtered_pe/<家族>_{1,2}`，支持 .gm2、.fq、.fastq、.fq.gz、.fastq.gz。缺少一个 mate、配对记录不匹配或缺少样本读段目录会报错。没有读段的家族保留既有判读或全 N。
+Standard 和 Sensitive 自动识别 `<run>/<样本>/filtered_pe/reads.tsr`，也可读取该目录下的 `<家族>_{1,2}` 文件（.gm2、.fq、.fastq、.fq.gz 或 .fastq.gz）。两种模式都使用首次招募的完整家族读段，无需导出 FASTQ，也不使用组装位图 `reads.keep`。Sensitive 还需通过 `--library` 提供原始双端文库。准备重建 SCO 时，请勿在 Exon 阶段使用 `--cleanup-intermediates`。缺失样本目录、单侧读段或配对不一致会报错。没有读段的家族保留既有判读或全 N。
 
 1. 对两端 reads 做六框搜索，招募覆盖缺失密码子的精确肽段。两端五肽必须唯一，肽段至少含五种氨基酸，已知碱基必须一致。排除阅读框竞争。6–7 aa 要求同时出现 AG 与 GT，8–9 aa 至少一侧吻合。
 2. 在固定编码坐标上按 18 nt 窗口组装。每对 reads 和每个投影起点最多计一次。仅短片段支持时至少需要两个起点，其他情况至少三个。相邻窗口须有 15 nt 完全相同的重叠。遇到冲突分支中止延伸，已知碱基和冲突掩码不变。参考只用于定位，不反译填充。

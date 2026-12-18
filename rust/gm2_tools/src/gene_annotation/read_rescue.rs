@@ -4,7 +4,7 @@ use super::{
     codon_aa,
     exon_recovery::{MaskInterval, ScoSequence},
     local_exons::{informative, Index},
-    reads::{pair_paths, Reads},
+    reads::ReadPool,
     reverse_complement,
 };
 use std::{io, path::Path};
@@ -375,20 +375,34 @@ pub fn recover_mode(
     recovered: &mut ScoSequence,
     adaptive: bool,
 ) -> io::Result<Report> {
+    recover_from(
+        &ReadPool::new(root),
+        sample,
+        family,
+        protein,
+        recovered,
+        adaptive,
+    )
+}
+
+pub fn recover_from(
+    pool: &ReadPool,
+    sample: &str,
+    family: &str,
+    protein: &str,
+    recovered: &mut ScoSequence,
+    adaptive: bool,
+) -> io::Result<Report> {
     if protein.len().checked_mul(3) != Some(recovered.sequence.len()) || !protein.is_ascii() {
         return Err(io::Error::other(
             "rescue requires matching protein coordinates before terminal stop",
         ));
     }
     let mut report = Report::default();
-    let Some((a, b)) = pair_paths(root, sample, family)? else {
+    let Some((mut source, _)) = pool.open(sample, family)? else {
         return Ok(report);
     };
-    if std::fs::canonicalize(&a)? == std::fs::canonicalize(&b)? {
-        return Err(io::Error::other("rescue mates must use different files"));
-    }
     report.available = true;
-    let (mut r1, mut r2) = (Reads::open(&a)?, Reads::open(&b)?);
     let mut votes = Vec::new();
     votes.resize_with(recovered.copy_path.sites.len(), Default::default);
     let mut assembler = Assembler::new(protein, recovered);
@@ -397,16 +411,8 @@ pub fn recover_mode(
         a.adaptive = true;
         a
     });
-    loop {
-        let pair = match (r1.next()?, r2.next()?) {
-            (None, None) => break,
-            (Some(a), Some(b)) if a.0 == b.0 => (a.1, b.1),
-            _ => {
-                return Err(io::Error::other(format!(
-                    "{sample}/{family}: unmatched rescue reads"
-                )))
-            }
-        };
+    let mut pair = Default::default();
+    while source.next_into(&mut pair)? {
         report.pairs += 1;
         recovered
             .copy_path
@@ -496,6 +502,17 @@ pub fn extend(
     sco: &mut ScoSequence,
     library: Option<&Path>,
 ) -> io::Result<Extension> {
+    extend_from(&ReadPool::new(root), sample, family, protein, sco, library)
+}
+
+pub fn extend_from(
+    pool: &ReadPool,
+    sample: &str,
+    family: &str,
+    protein: &str,
+    sco: &mut ScoSequence,
+    library: Option<&Path>,
+) -> io::Result<Extension> {
     use std::{collections::HashSet, io::BufRead};
     let mut extra = Extension::default();
     let guide = sco
@@ -521,24 +538,20 @@ pub fn extend(
         x.adaptive = true;
         x
     });
-    if let Some((p, q)) = pair_paths(root, sample, family)? {
-        let (mut left, mut right) = (Reads::open(&p)?, Reads::open(&q)?);
+    if let Some((mut source, _)) = pool.open(sample, family)? {
         extra.reference.available = true;
-        loop {
-            let (u, v) = match (left.next()?, right.next()?) {
-                (None, None) => break,
-                (Some(x), Some(y)) if x.0 == y.0 => (x.1, y.1),
-                _ => return Err(io::Error::other("inconsistent family pairs in extension")),
-            };
+        let mut pair = Default::default();
+        while source.next_into(&mut pair)? {
+            let (u, v) = &pair;
             extra.reference.pairs += 1;
             let id = extra.reference.pairs;
-            if changed && (a.recruit(&u, id)? | a.recruit(&v, id)?) {
+            if changed && (a.recruit(u, id)? | a.recruit(v, id)?) {
                 extra.reference.recruited += 1;
             }
             if let Some(x) = &mut combined {
-                x.recruit(&u, id)?;
-                x.recruit(&v, id)?;
-                old.insert((u, v));
+                x.recruit(u, id)?;
+                x.recruit(v, id)?;
+                old.insert(std::mem::take(&mut pair));
             }
         }
     }

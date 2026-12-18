@@ -1,0 +1,12 @@
+[package]
+name = "tipseek_read_store"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+crc32fast = "1"
+lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+tempfile = "3"
+zstd = { version = "0.13", default-features = false }

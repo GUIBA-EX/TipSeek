@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use tipseek_read_store::{Columns, FamilyReader, Keep, Mask, Store, FILE_NAME, KEEP_FILE};
 
 const RUN_LEN_CONST: f64 = 0.577_215_664_9_f64 / std::f64::consts::LN_2 - 1.5;
 const THR_P95_2T: f64 = 1.96;
@@ -44,7 +45,7 @@ struct Task {
     name: String,
     out_dir: PathBuf,
     ref_path: PathBuf,
-    read_paths: Vec<PathBuf>,
+    input: Input,
     log_path: Option<PathBuf>,
     min_depth: i64,
     max_depth: i64,
@@ -69,6 +70,8 @@ struct Args {
     keep_temporaries: bool,
     keep_linked_mates: bool,
     use_gm2_format: bool,
+    write_keep: bool,
+    export_keep: Option<PathBuf>,
     kmer_size: usize,
     processes: usize,
 }
@@ -314,14 +317,35 @@ fn main() {
 
 fn real_main() -> Result<(), String> {
     let args = parse_args(env::args().skip(1).collect())?;
-    let read_dict = get_read_dict(
-        args.se_dir.as_deref(),
-        args.pe_dir.as_deref(),
-        args.use_gm2_format,
-    )?;
+    let store = input_store(&args)?;
+    if let Some(path) = &args.export_keep {
+        let source = store.ok_or("FASTQ export requires reads.tsr in -qd")?;
+        return Keep::open(source, path)
+            .and_then(|k| k.export(&args.out_dir))
+            .map_err(|e| e.to_string());
+    }
     let ref_dict = get_ref_dict(&args.ref_dir)?;
-    fs::create_dir_all(args.out_dir.join("large_files")).map_err(|e| e.to_string())?;
-    run(args, read_dict, ref_dict)
+    let read_dict = inputs(&args, &ref_dict, store.as_ref())?;
+    fs::create_dir_all(&args.out_dir).map_err(|e| e.to_string())?;
+    let keep = if args.write_keep {
+        let source = store.ok_or("--write-keep requires reads.tsr in -qd")?;
+        tipseek_read_store::check_directory(&args.out_dir).map_err(|e| e.to_string())?;
+        Some(Mutex::new(Keep::new(source, args.keep_linked_mates)))
+    } else {
+        if args.out_dir.join(KEEP_FILE).symlink_metadata().is_ok() {
+            return Err("reads.keep already exists. Use a separate FASTQ output directory".into());
+        }
+        fs::create_dir_all(args.out_dir.join("large_files")).map_err(|e| e.to_string())?;
+        None
+    };
+    run(&args, read_dict, ref_dict, keep.as_ref())?;
+    if let Some(keep) = keep {
+        keep.into_inner()
+            .map_err(|_| "TSR mask lock poisoned")?
+            .save(&args.out_dir)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 // 参数先验明白，目录、深度和线程数都别让脏值混进来。
@@ -355,6 +379,8 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
             "--max-depth" => args.max_depth = next_parse(&argv, &mut i, key)?,
             "--max-size" => args.max_size = next_parse(&argv, &mut i, key)?,
             "--copy-only" => args.copy_only = true,
+            "--write-keep" => args.write_keep = true,
+            "--export-keep" => args.export_keep = Some(next_path(&argv, &mut i, key)?),
             "--keep-temporaries" => args.keep_temporaries = true,
             "--keep-linked-mates" => args.keep_linked_mates = true,
             "--use-gm2-format" => args.use_gm2_format = true,
@@ -370,7 +396,15 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
         return Err("exactly one of --se-dir or --pe-dir is required".to_string());
     }
 
-    if args.ref_dir.as_os_str().is_empty() {
+    if (args.export_keep.is_some() || args.write_keep)
+        && (args.se_dir.is_some()
+            || args.copy_only
+            || args.keep_temporaries
+            || (args.write_keep && args.export_keep.is_some()))
+    {
+        return Err("TSR selection requires -qd and one of --write-keep or --export-keep, without --copy-only or --keep-temporaries".into());
+    }
+    if args.ref_dir.as_os_str().is_empty() && args.export_keep.is_none() {
         return Err("--ref-dir is required".to_string());
     }
 
@@ -435,10 +469,12 @@ options:\n\
   --min-depth INT                Min allowed coverage (default: 50)\n\
   --max-depth INT                Max allowed coverage (default: 768)\n\
   --max-size INT                 Max allowed size in million bases (default: 6)\n\
+  --write-keep                   Store TSR filter decisions in reads.keep instead of FASTQ\n\
+  --export-keep PATH             Export filtered TSR reads from PATH to an empty -o directory\n\
   --copy-only                    Interleave paired reads without filtering\n\
   --keep-temporaries             Keep temporary files\n\
   --keep-linked-mates            Keep both paired mates when either mate passes filtering\n\
-  --use-gm2-format               Read reads from compressed binary format\n\
+  --use-gm2-format               Read GM2 files (reads.tsr is detected automatically in -qd)\n\
   -kf, --kmer-size INT           K-mer size (default: 31)\n\
   -p, --processes INT            Number of parallel worker threads (default: 1)"
     );
@@ -451,6 +487,89 @@ fn get_file_type(path: &Path) -> Option<FileType> {
         Some("fq" | "fastq" | "gm2") => Some(FileType::Fastq),
         _ => None,
     }
+}
+
+#[derive(Clone)]
+enum Input {
+    Files(Vec<PathBuf>),
+    Tsr(Store, usize),
+}
+
+impl Input {
+    fn file_type(&self) -> Result<FileType, String> {
+        match self {
+            Self::Tsr(..) => Ok(FileType::Fastq),
+            Self::Files(paths) => paths
+                .first()
+                .and_then(|p| get_file_type(p))
+                .ok_or_else(|| format!("Invalid input files: {paths:?}")),
+        }
+    }
+    fn mates(&self) -> usize {
+        match self {
+            Self::Tsr(..) => 2,
+            Self::Files(paths) => paths.len(),
+        }
+    }
+    fn open(&self, format: FileType) -> Result<LinkedReader, String> {
+        match self {
+            Self::Files(paths) => Ok(LinkedReader::Files(make_readers(paths, format)?)),
+            Self::Tsr(store, id) => store
+                .family(*id)
+                .map(|r| LinkedReader::Tsr(Box::new(r)))
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
+fn input_store(args: &Args) -> Result<Option<Store>, String> {
+    let directory = args.pe_dir.as_ref().or(args.se_dir.as_ref()).unwrap();
+    if !tipseek_read_store::present(directory).map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    if args.pe_dir.is_none() {
+        return Err("reads.tsr requires paired input (-qd)".into());
+    }
+    tipseek_read_store::check_directory(directory).map_err(|e| e.to_string())?;
+    let columns = if args.write_keep {
+        Columns::Sequences
+    } else {
+        Columns::All
+    };
+    let path = directory.join(FILE_NAME);
+    Store::open(&path, columns)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn inputs(
+    args: &Args,
+    refs: &BTreeMap<String, PathBuf>,
+    store: Option<&Store>,
+) -> Result<BTreeMap<String, Input>, String> {
+    let Some(store) = store else {
+        return Ok(get_read_dict(
+            args.se_dir.as_deref(),
+            args.pe_dir.as_deref(),
+            args.use_gm2_format,
+        )?
+        .into_iter()
+        .map(|(name, files)| (name, Input::Files(files)))
+        .collect());
+    };
+    if store.families().count() != refs.len() {
+        return Err("TSR reference family count mismatch".into());
+    }
+    let mut groups = BTreeMap::new();
+    for (id, (name, count)) in store.families().enumerate() {
+        if !refs.contains_key(name) {
+            return Err(format!("TSR reference family mismatch: {name}"));
+        }
+        if count > 0 {
+            groups.insert(name.to_string(), Input::Tsr(store.clone(), id));
+        }
+    }
+    Ok(groups)
 }
 
 fn get_read_dict(
@@ -581,15 +700,16 @@ fn get_ref_dict(ref_dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
 }
 
 fn run(
-    args: Args,
-    read_dict: BTreeMap<String, Vec<PathBuf>>,
+    args: &Args,
+    mut read_dict: BTreeMap<String, Input>,
     ref_dict: BTreeMap<String, PathBuf>,
+    keep: Option<&Mutex<Keep>>,
 ) -> Result<(), String> {
     // 任务队列按 locus 排好；线程再多也只从这儿领活，省得撞车。
     let mut tasks = VecDeque::new();
 
     for (name, ref_path) in ref_dict {
-        let Some(read_paths) = read_dict.get(&name) else {
+        let Some(input) = read_dict.remove(&name) else {
             print_log(
                 args.log_file.as_deref(),
                 &format!("No reads for gene {name}."),
@@ -601,7 +721,7 @@ fn run(
             name,
             out_dir: args.out_dir.clone(),
             ref_path,
-            read_paths: read_paths.clone(),
+            input,
             log_path: args.log_file.clone(),
             min_depth: args.min_depth,
             max_depth: args.max_depth,
@@ -649,7 +769,7 @@ fn run(
                         break;
                     };
 
-                    if let Err(error) = filter_gene(task) {
+                    if let Err(error) = filter_gene(task, keep) {
                         if let Ok(mut errors) = errors.lock() {
                             errors.push(error);
                         }
@@ -667,29 +787,20 @@ fn run(
         }
     } else {
         for task in tasks {
-            filter_gene(task)?;
+            filter_gene(task, keep)?;
         }
     }
 
-    if !args.keep_temporaries {
+    if keep.is_none() && !args.keep_temporaries {
         let _ = fs::remove_dir(args.out_dir.join("large_files"));
     }
 
     Ok(())
 }
 
-fn filter_gene(task: Task) -> Result<(), String> {
+fn filter_gene(task: Task, keep: Option<&Mutex<Keep>>) -> Result<(), String> {
     // 先用连续命中段筛掉明显跑偏的 reads，再按深度做第二道把关。
-    let file_type = task
-        .read_paths
-        .first()
-        .and_then(|path| get_file_type(path))
-        .ok_or_else(|| {
-            format!(
-                "File '{}' has invalid file type.",
-                task.read_paths[0].display()
-            )
-        })?;
+    let file_type = task.input.file_type()?;
 
     if task.copy_only {
         print_log(
@@ -697,7 +808,7 @@ fn filter_gene(task: Task) -> Result<(), String> {
             &format!("Writing reads for gene {}.", task.name),
         )?;
         let mut clock = Clock::new();
-        copy_reads(&task.name, &task.out_dir, &task.read_paths, file_type)?;
+        copy_reads(&task, file_type)?;
         clock.finish(Stage::Copy);
         return Ok(());
     }
@@ -719,17 +830,33 @@ fn filter_gene(task: Task) -> Result<(), String> {
     }
 
     let run_kmer = std::cmp::max(task.kmer_size / 2, task.kmer_size.saturating_sub(13)) | 1;
-    let (tmp_path, total_length) =
-        run_length_filter(&task, &ref_set, file_type, run_kmer, &mut clock)?;
-    kmer_filter(
+    let (candidate, total_length) = run_length_filter(
+        &task,
+        &ref_set,
+        file_type,
+        run_kmer,
+        keep.is_some(),
+        &mut clock,
+    )?;
+    if let Some(mask) = kmer_filter(
         &task,
         &ref_set,
         effective_len,
-        &tmp_path,
+        candidate,
         file_type,
         total_length,
         &mut clock,
-    )
+    )? {
+        let Input::Tsr(_, id) = task.input else {
+            return Err("bitmap requires TSR input".into());
+        };
+        keep.ok_or("missing TSR selection")?
+            .lock()
+            .map_err(|_| "TSR mask lock poisoned")?
+            .insert(id, mask)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 // 日志既能写文件也能打屏幕，出毛病时好找线索。
@@ -1200,6 +1327,43 @@ fn make_readers(paths: &[PathBuf], file_type: FileType) -> Result<Vec<RecordRead
         .collect()
 }
 
+enum LinkedReader {
+    Files(Vec<RecordReader>),
+    Tsr(Box<FamilyReader>),
+}
+
+impl LinkedReader {
+    fn next(&mut self, records: &mut [Record]) -> Result<bool, String> {
+        match self {
+            Self::Files(r) => next_linked_read(r, records),
+            Self::Tsr(r) => {
+                let [a, b] = records else {
+                    return Err("TSR requires two mates".into());
+                };
+                r.read_into([(&mut a.seq, &mut a.qual), (&mut b.seq, &mut b.qual)])
+                    .map_err(|e| format!("TSR pair {}: {e}", r.ordinal() + 1))
+            }
+        }
+    }
+    fn write(
+        &self,
+        i: usize,
+        record: &mut Record,
+        out: &mut impl Write,
+        format: FileType,
+    ) -> Result<(), String> {
+        match self {
+            Self::Files(r) => r[i].write_current(record, out, format),
+            Self::Tsr(r) => {
+                record.title.clear();
+                write!(&mut record.title, "read_{}/{}", r.ordinal(), i + 1)
+                    .map_err(|e| e.to_string())?;
+                write_record(out, record, format)
+            }
+        }
+    }
+}
+
 // 成对数据要么一块儿读到，要么一块儿结束，别把 mate 拆散喽。
 fn next_linked_read(readers: &mut [RecordReader], records: &mut [Record]) -> Result<bool, String> {
     debug_assert_eq!(readers.len(), records.len());
@@ -1234,23 +1398,36 @@ fn write_record<W: Write>(out: &mut W, record: &Record, file_type: FileType) -> 
 }
 
 // copy-only 模式不做判定，只把配对关系原样拢到输出里。
-fn copy_reads(
-    name: &str,
-    out_dir: &Path,
-    read_paths: &[PathBuf],
-    file_type: FileType,
-) -> Result<(), String> {
-    let output_path = out_dir.join(format!("{}{}", name, file_type.output_ext()));
-    let mut readers = make_readers(read_paths, file_type)?;
+fn copy_reads(task: &Task, file_type: FileType) -> Result<(), String> {
+    let output_path = task
+        .out_dir
+        .join(format!("{}{}", task.name, file_type.output_ext()));
+    let mut readers = task.input.open(file_type)?;
     let mut out = BufWriter::new(File::create(output_path).map_err(|e| e.to_string())?);
 
-    let mut records = vec![Record::default(); readers.len()];
-    while next_linked_read(&mut readers, &mut records)? {
-        for (reader, record) in readers.iter().zip(&mut records) {
-            reader.write_current(record, &mut out, file_type)?;
+    let mut records = vec![Record::default(); task.input.mates()];
+    while readers.next(&mut records)? {
+        for (i, record) in records.iter_mut().enumerate() {
+            readers.write(i, record, &mut out, file_type)?;
         }
     }
     out.flush().map_err(|e| e.to_string())
+}
+
+enum Candidates {
+    Fastx(PathBuf),
+    Tsr(Mask),
+}
+
+// One routing decision per input pair. The same bits drive both output formats.
+fn oriented_mates(orient: [u8; 2], paired: bool, linked: bool) -> u8 {
+    if paired && (1..=2).contains(&orient[0]) && orient[0] == orient[1] {
+        return 0;
+    }
+    if paired && linked && orient != [0, 0] {
+        return 3;
+    }
+    u8::from(orient[0] != 0) | (u8::from(paired && orient[1] != 0) << 1)
 }
 
 fn run_length_filter(
@@ -1258,45 +1435,60 @@ fn run_length_filter(
     ref_set: &HashSet<Vec<u8>>,
     file_type: FileType,
     kmer_size: usize,
+    bitmap: bool,
     clock: &mut Clock,
-) -> Result<(PathBuf, usize), String> {
+) -> Result<(Candidates, usize), String> {
     let output_path =
         task.out_dir
             .join("large_files")
             .join(format!("{}{}", task.name, file_type.output_ext()));
     let kmer_dict = build_kmer_dict(ref_set, kmer_size);
     clock.finish(Stage::Index);
-    let mut readers = make_readers(&task.read_paths, file_type)?;
-    let mut out = BufWriter::new(File::create(&output_path).map_err(|e| e.to_string())?);
-    let mut records = vec![Record::default(); readers.len()];
+    let mut readers = task.input.open(file_type)?;
+    let mut out = if bitmap {
+        None
+    } else {
+        Some(BufWriter::new(
+            File::create(&output_path).map_err(|e| e.to_string())?,
+        ))
+    };
+    let mut mask = Mask::new(task.keep_linked_mates);
+    let mut records = vec![Record::default(); task.input.mates()];
     let mut total = 0;
     let mut orient = [0u8; 2];
-    while next_linked_read(&mut readers, &mut records)? {
+    while readers.next(&mut records)? {
         clock.finish(Stage::Decode);
         for (dir, record) in orient.iter_mut().zip(&records) {
             *dir = infer_orientation(collect_runs_stats(&record.seq, &kmer_dict, kmer_size));
         }
         clock.finish(Stage::Orientation);
-        if records.len() == 2 && (1..=2).contains(&orient[0]) && orient[0] == orient[1] {
-            continue;
+        let mates = oriented_mates(orient, records.len() == 2, task.keep_linked_mates);
+        if bitmap {
+            mask.push(mates);
         }
-        let both = task.keep_linked_mates && records.len() == 2 && orient != [0, 0];
         for (i, record) in records.iter_mut().enumerate() {
-            if both || orient[i] != 0 {
-                // The old temporary FASTQ re-read rejected missing qualities.
+            if mates & (1 << i) == 0 {
+                continue;
+            }
+            if let Some(writer) = &mut out {
                 if file_type == FileType::Fastq && record.seq.len() != record.qual.len() {
                     return Err("FASTQ sequence and quality lengths differ".into());
                 }
-                readers[i].write_current(record, &mut out, file_type)?;
-                total += record.seq.len();
+                readers.write(i, record, writer, file_type)?;
             }
+            total += record.seq.len();
         }
         clock.finish(Stage::Write);
     }
     clock.finish(Stage::Decode);
-    out.flush().map_err(|e| e.to_string())?;
+    let candidates = if let Some(mut out) = out {
+        out.flush().map_err(|e| e.to_string())?;
+        Candidates::Fastx(output_path)
+    } else {
+        Candidates::Tsr(mask)
+    };
     clock.finish(Stage::Write);
-    Ok((output_path, total))
+    Ok((candidates, total))
 }
 
 fn next_temp_group(
@@ -1344,6 +1536,49 @@ fn count_total_length_from_path(
     Ok(total)
 }
 
+// Adaptive k is evaluated against the original orientation survivors on
+// every pass, just as when reopening the temporary FASTQ. Count accepted
+// groups (pairs or individual mates) in stream order before downsampling.
+fn adaptive_mask(
+    task: &Task,
+    initial: &Mask,
+    dict: &KmerDict,
+    k: usize,
+    interval: usize,
+) -> Result<(usize, Mask), String> {
+    let linked = task.keep_linked_mates;
+    let mut selected = Mask::new(linked);
+    let mut reader = task.input.open(FileType::Fastq)?;
+    let mut pair = [Record::default(), Record::default()];
+    let mut ordinal = 0;
+    let mut passing = 0usize;
+    let mut total = 0;
+    while reader.next(&mut pair)? {
+        let candidates = initial.mates(ordinal);
+        ordinal += 1;
+        let mut keep = 0;
+        for (i, record) in pair.iter().enumerate() {
+            if candidates & (1 << i) == 0 || !filter_read(&record.seq, dict, k) {
+                continue;
+            }
+            passing += 1;
+            if passing.is_multiple_of(interval) {
+                keep |= if linked { 3 } else { 1 << i };
+            }
+            if linked {
+                break;
+            }
+        }
+        for (i, record) in pair.iter().enumerate() {
+            if keep & (1 << i) != 0 {
+                total += record.seq.len();
+            }
+        }
+        selected.push(keep);
+    }
+    Ok((total, selected))
+}
+
 fn publish(temp_path: &Path, output_path: &Path, keep: bool) -> Result<(), String> {
     if !keep && fs::rename(temp_path, output_path).is_ok() {
         return Ok(());
@@ -1359,14 +1594,14 @@ fn kmer_filter(
     task: &Task,
     ref_set: &HashSet<Vec<u8>>,
     ref_length: f64,
-    temp_path: &Path,
+    candidate: Candidates,
     file_type: FileType,
     mut total_length: usize,
     clock: &mut Clock,
-) -> Result<(), String> {
+) -> Result<Option<Mask>, String> {
     let name = &task.name;
     let log_path = task.log_path.as_deref();
-    let keep_linked_mates = task.keep_linked_mates && task.read_paths.len() == 2;
+    let keep_linked_mates = task.keep_linked_mates && task.input.mates() == 2;
     let mut kmer_size = task.kmer_size;
     let (min_depth, max_depth, max_size) = (task.min_depth, task.max_depth, task.max_size);
     let output_path = task
@@ -1391,13 +1626,16 @@ fn kmer_filter(
 
         print_log(log_path, &format!("K-mer size for {name}: {kmer_size}"))?;
         let kmer_dict = build_kmer_dict(ref_set, kmer_size);
-        total_length = count_total_length_from_path(
-            temp_path,
-            file_type,
-            keep_linked_mates,
-            &kmer_dict,
-            kmer_size,
-        )?;
+        total_length = match &candidate {
+            Candidates::Fastx(path) => count_total_length_from_path(
+                path,
+                file_type,
+                keep_linked_mates,
+                &kmer_dict,
+                kmer_size,
+            )?,
+            Candidates::Tsr(initial) => adaptive_mask(task, initial, &kmer_dict, kmer_size, 1)?.0,
+        };
         coverage = total_length as f64 / ref_length;
         too_deep = coverage > max_depth as f64;
         too_large = total_length / 1_000_000 > max_size as usize;
@@ -1412,9 +1650,15 @@ fn kmer_filter(
 
     if kmer_size == initial_kmer_size && !too_large {
         clock.finish(Stage::Adaptive);
-        publish(temp_path, &output_path, task.keep_temporaries)?;
+        let mask = match candidate {
+            Candidates::Tsr(mask) => Some(mask),
+            Candidates::Fastx(path) => {
+                publish(&path, &output_path, task.keep_temporaries)?;
+                None
+            }
+        };
         clock.finish(Stage::Publish);
-        return Ok(());
+        return Ok(mask);
     }
 
     let kmer_dict = build_kmer_dict(ref_set, kmer_size);
@@ -1422,6 +1666,21 @@ fn kmer_filter(
         (total_length as f64 / 1e6 / max_size as f64).trunc() as usize,
         2,
     );
+    let path = match candidate {
+        Candidates::Fastx(path) => path,
+        Candidates::Tsr(initial) => {
+            let (_, mask) = adaptive_mask(
+                task,
+                &initial,
+                &kmer_dict,
+                kmer_size,
+                if too_large { interval } else { 1 },
+            )?;
+            clock.finish(Stage::Adaptive);
+            return Ok(Some(mask));
+        }
+    };
+    let temp_path = &path;
     let mut i = 0_usize;
     let mut out = BufWriter::new(File::create(output_path).map_err(|e| e.to_string())?);
 
@@ -1463,7 +1722,7 @@ fn kmer_filter(
         fs::remove_file(temp_path).map_err(|e| e.to_string())?;
     }
     clock.finish(Stage::Publish);
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

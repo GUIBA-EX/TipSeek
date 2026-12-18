@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tipseek_read_store::{FamilyReader, Store, FILE_NAME};
 
 const K: usize = 15;
 const MIN_READ: usize = 90;
@@ -282,12 +284,128 @@ impl EdgeEvidence {
         }
     }
 }
-pub(super) fn pair_paths(
-    root: &Path,
-    sample: &str,
-    family: &str,
-) -> io::Result<Option<(PathBuf, PathBuf)>> {
-    let directory = root.join(sample).join("filtered_pe");
+
+/// A pool belongs to a single annotation or recovery command. All workers
+/// share sample directories and decoded high-fanout events, never decisions.
+#[derive(Clone)]
+pub struct ReadPool {
+    root: PathBuf,
+    registry: Arc<Mutex<Registry>>,
+}
+
+struct Registry {
+    sources: HashMap<String, Option<Arc<SampleStore>>>,
+    remaining: usize,
+}
+
+struct SampleStore {
+    store: Store,
+    families: HashMap<String, (usize, u64)>,
+}
+
+pub(super) enum PairSource {
+    Files(Box<(Reads, Reads)>),
+    Tsr(Box<FamilyReader>),
+}
+
+impl ReadPool {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            registry: Arc::new(Mutex::new(Registry {
+                sources: HashMap::new(),
+                remaining: 32 << 20,
+            })),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn store(&self, sample: &str, dir: &Path) -> io::Result<Option<Arc<SampleStore>>> {
+        let mut registry = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("evidence cache lock poisoned"))?;
+        if let Some(entry) = registry.sources.get(sample) {
+            return Ok(entry.clone());
+        }
+        let source = if tipseek_read_store::present(dir)? {
+            tipseek_read_store::check_directory(dir)?;
+            let store = Store::open_evidence(&dir.join(FILE_NAME), &mut registry.remaining)?;
+            let families = store
+                .families()
+                .enumerate()
+                .map(|(id, (name, n))| (name.to_owned(), (id, n)))
+                .collect();
+            Some(Arc::new(SampleStore { store, families }))
+        } else {
+            None
+        };
+        registry.sources.insert(sample.to_owned(), source.clone());
+        Ok(source)
+    }
+
+    pub(super) fn open(
+        &self,
+        sample: &str,
+        family: &str,
+    ) -> io::Result<Option<(PairSource, Vec<PathBuf>)>> {
+        let directory = self.root.join(sample).join("filtered_pe");
+        if let Some(src) = self.store(sample, &directory)? {
+            let &(id, n) = src.families.get(family).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{sample}/{family}: missing TSR family"),
+                )
+            })?;
+            if n == 0 {
+                return Ok(None);
+            }
+            return Ok(Some((
+                PairSource::Tsr(Box::new(src.store.family(id)?)),
+                vec![directory.join(FILE_NAME)],
+            )));
+        }
+        let Some((a, b)) = pair_paths(&directory, family)? else {
+            return Ok(None);
+        };
+        if a.canonicalize()? == b.canonicalize()? {
+            return Err(io::Error::other("evidence mates must use different files"));
+        }
+        let input = (Reads::open(&a)?, Reads::open(&b)?);
+        Ok(Some((PairSource::Files(Box::new(input)), vec![a, b])))
+    }
+}
+
+impl PairSource {
+    pub(super) fn next_into(&mut self, pair: &mut (Vec<u8>, Vec<u8>)) -> io::Result<bool> {
+        match self {
+            Self::Tsr(r) => r.read_into([
+                (&mut pair.0, &mut Vec::new()),
+                (&mut pair.1, &mut Vec::new()),
+            ]),
+            Self::Files(readers) => match (readers.0.next()?, readers.1.next()?) {
+                (None, None) => Ok(false),
+                (Some(a), Some(b)) if a.0 == b.0 => {
+                    *pair = (a.1, b.1);
+                    Ok(true)
+                }
+                (Some(_), Some(_)) => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "exon audit mate identifiers differ",
+                )),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "exon audit mate counts differ",
+                )),
+            },
+        }
+    }
+}
+
+fn pair_paths(directory: &Path, family: &str) -> io::Result<Option<(PathBuf, PathBuf)>> {
     let mut paths = None;
     for extension in ["gm2", "fq", "fastq", "fq.gz", "fastq.gz"] {
         let a = directory.join(format!("{family}_1.{extension}"));
@@ -312,10 +430,18 @@ impl PairAudit {
         family: &str,
         contigs: &BTreeMap<String, (String, String)>,
     ) -> io::Result<Self> {
+        Self::load_from(root.map(ReadPool::new).as_ref(), sample, family, contigs)
+    }
+
+    pub fn load_from(
+        pool: Option<&ReadPool>,
+        sample: &str,
+        family: &str,
+        contigs: &BTreeMap<String, (String, String)>,
+    ) -> io::Result<Self> {
         let mut audit = Self::default();
-        let Some(root) = root else { return Ok(audit) };
-        let paths = pair_paths(root, sample, family)?;
-        let Some((a, b)) = paths else {
+        let Some(pool) = pool else { return Ok(audit) };
+        let Some((mut source, inputs)) = pool.open(sample, family)? else {
             return Ok(audit);
         };
         let index = Index::new(contigs.values().map(|(_, s)| s.as_bytes()).collect());
@@ -324,30 +450,13 @@ impl PairAudit {
             .enumerate()
             .map(|(i, (name, _))| (name.clone(), i))
             .collect();
-        audit.inputs = vec![a.clone(), b.clone()];
-        let (mut left, mut right) = (Reads::open(&a)?, Reads::open(&b)?);
+        audit.inputs = inputs;
         let mut seen = HashSet::new();
         let mut single_seen = HashSet::new();
-        loop {
-            let pair = (left.next()?, right.next()?);
-            let (a, b) = match pair {
-                (None, None) => break,
-                (Some(a), Some(b)) => (a, b),
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "exon audit mate counts differ",
-                    ))
-                }
-            };
-            if a.0 != b.0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "exon audit mate identifiers differ",
-                ));
-            }
+        let mut pair = Default::default();
+        while source.next_into(&mut pair)? {
             audit.total_pairs += 1;
-            let (a, b) = (index.place_evidence(&a.1), index.place_evidence(&b.1));
+            let (a, b) = (index.place_evidence(&pair.0), index.place_evidence(&pair.1));
             for (hit, _) in [&a, &b].into_iter().flatten() {
                 if hit.edits <= 1
                     && single_seen.insert((hit.contig, hit.fragment_start, hit.end, hit.reverse))
@@ -458,6 +567,67 @@ impl PairAudit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_pools_are_sample_scoped_and_ignore_assembly_selection() {
+        use tipseek_read_store::{Options, Writer};
+        let root = std::env::temp_dir().join(format!("tipseek-pool-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let pool = ReadPool::new(&root);
+        for (sample, base) in [("one", b'A'), ("two", b'C')] {
+            let dir = root.join(sample).join("filtered_pe");
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut w = Writer::create(
+                &dir.join(FILE_NAME),
+                &["a".into(), "b".into(), "empty".into()],
+                Options {
+                    share_min: 2,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for i in 0..263 {
+                let ids: &[u32] = if i % 2 == 0 { &[0, 1] } else { &[0] };
+                w.push(
+                    ids,
+                    [(&[base, i as u8 % 4 + b'A'], b"II"), (b"TGn", b"123")],
+                )
+                .unwrap();
+            }
+            w.finish().unwrap();
+            let legacy = dir.join("a_1.fastq.gz");
+            File::create(&legacy).unwrap();
+            assert!(pool.open(sample, "a").is_err());
+            std::fs::remove_file(legacy).unwrap();
+            // Evidence must use all initial pairs, even without the assembly bitmap.
+            assert!(pool.open(sample, "empty").unwrap().is_none());
+            assert!(pool.open(sample, "missing").is_err());
+            std::thread::scope(|scope| {
+                for name in ["a", "b", "b", "a"] {
+                    let pool = pool.clone();
+                    scope.spawn(move || {
+                        let (mut source, _) = pool.open(sample, name).unwrap().unwrap();
+                        let mut pair = Default::default();
+                        let mut n = 0;
+                        while source.next_into(&mut pair).unwrap() {
+                            let i = if name == "a" { n } else { 2 * n };
+                            assert_eq!(pair.0, [base, i as u8 % 4 + b'A']);
+                            assert_eq!(pair.1, b"TGN");
+                            n += 1;
+                        }
+                        assert_eq!(n, if name == "a" { 263 } else { 132 });
+                    });
+                }
+            });
+        }
+        let registry = pool.registry.lock().unwrap();
+        assert_eq!(registry.sources.len(), 2);
+        assert_eq!(registry.remaining, (32 << 20) - 2 * 132 * 5);
+        drop(registry);
+        drop(pool);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn dna(n: usize, mut seed: u64) -> Vec<u8> {
         (0..n)
             .map(|_| {

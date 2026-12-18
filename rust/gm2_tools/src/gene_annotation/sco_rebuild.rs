@@ -266,6 +266,12 @@ pub(super) fn recover_with_reads(
             workers,
         )?;
     }
+    let rescue_pool = reads.rescue.map(ReadPool::new);
+    let audit_pool = if reads.audit == reads.rescue {
+        rescue_pool.clone()
+    } else {
+        reads.audit.map(ReadPool::new)
+    };
     let next = AtomicUsize::new(0);
     let completed = AtomicUsize::new(0);
     let rows = Mutex::new(Vec::<(String, String, String, String)>::new());
@@ -427,7 +433,7 @@ pub(super) fn recover_with_reads(
                                 job.family,
                                 models.len()
                             ));
-                            if let Some(root) = reads.audit {
+                            if let Some(root) = audit_pool.as_ref() {
                                 audit_chains(
                                     &staging,
                                     root,
@@ -480,8 +486,8 @@ pub(super) fn recover_with_reads(
                             )
                             .map_err(invalid)?;
                             recovered.reference_selection = selection;
-                            if let Some(root) = reads.rescue {
-                                let report = gm2_tools::gene_annotation::read_rescue::recover_mode(
+                            if let Some(root) = rescue_pool.as_ref() {
+                                let report = gm2_tools::gene_annotation::read_rescue::recover_from(
                                     root,
                                     &sample.sample,
                                     &job.family,
@@ -502,22 +508,23 @@ pub(super) fn recover_with_reads(
                                 gm2_tools::gene_annotation::copy_path::resolve(&mut recovered);
                                 write_paths(&staging, &sample.sample, &job.family, &recovered)?;
                             }
-                            if let Some(root) = reads
-                                .rescue
+                            if let Some(root) = rescue_pool
+                                .as_ref()
                                 .filter(|_| matches!(reads.mode, Mode::P3c | Mode::P3d))
                             {
                                 let pairs = staging
                                     .join("library_pool")
                                     .join(&sample.sample)
                                     .join(format!("{}.pairs", job.family));
-                                let extension = gm2_tools::gene_annotation::read_rescue::extend(
-                                    root,
-                                    &sample.sample,
-                                    &job.family,
-                                    &proteins[&reference],
-                                    &mut recovered,
-                                    (reads.mode == Mode::P3d).then_some(pairs.as_path()),
-                                )?;
+                                let extension =
+                                    gm2_tools::gene_annotation::read_rescue::extend_from(
+                                        root,
+                                        &sample.sample,
+                                        &job.family,
+                                        &proteins[&reference],
+                                        &mut recovered,
+                                        (reads.mode == Mode::P3d).then_some(pairs.as_path()),
+                                    )?;
                                 write_extensions(
                                     &staging,
                                     &sample.sample,
@@ -668,7 +675,7 @@ pub(super) fn recover_with_reads(
 // remains independent: a reference-ordered chain is not physical linkage.
 fn audit_chains(
     out: &Path,
-    root: &Path,
+    root: &ReadPool,
     sample: &str,
     family: &str,
     models: &[GeneModel],
@@ -679,7 +686,7 @@ fn audit_chains(
         .iter()
         .map(|(id, s)| (id.clone(), (id.clone(), s.clone())))
         .collect();
-    let reads = PairAudit::load(Some(root), sample, family, &contigs)?;
+    let reads = PairAudit::load_from(Some(root), sample, family, &contigs)?;
     // Production plans chains before global competition; mirror that order.
     let selected = models.to_vec();
     // Exact previous source filter; the new planner is otherwise unchanged.

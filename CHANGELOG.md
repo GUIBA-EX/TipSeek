@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.7.3 — Compact read storage for Gene, Exon and SCO
+
+TipSeek 1.7.3 adds opt-in TSR v1 storage for paired FASTQ. GM2 remains the default. Existing sample scheduling, process allocation, filtering rules and SCO presets stay the same.
+
+- Add `--read-storage tsr` to Gene or Exon runs. MainFilter stores each sample’s paired sequences, qualities and family assignments in `filtered_pe/reads.tsr`. Refilter stores its decisions in `filtered/reads.keep`.
+- Assembly uses both files directly. Run `tipseek export-fastq --sample RUN/SAMPLE -o NEW_DIR` to write selected reads with GM2-style identifiers.
+- Exon annotation and both SCO modes read the full first-pass evidence from TSR or the existing paired GM2 and FASTQ files. Sensitive still scans the original paired library.
+- Keep both files until assembly and any FASTQ export finish. Retain `filtered_pe/` for SCO recovery. See the [storage guide](docs/filter_EN.md) and [TSR v1 format](docs/development/tsr-v1.md).
+
+### Release checks
+
+The UCE scheduler test now covers full and memory-limited CPU budgets on shared runners. The lockfile replaces withdrawn releases of `pin-project-lite` and `serde_core`. CI compares TSR and GM2 on paired-read fixtures.
+
 ## v1.7.2 — Faster Refilter for Gene and Exon
 
 TipSeek 1.7.2 adopts the validated Refilter implementation as the default. Existing commands, process allocation, filtering thresholds and paired-read rules stay the same.
