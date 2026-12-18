@@ -45,12 +45,20 @@ MainFilter 将一个 k-mer 与其反向互补统一为 canonical key，因此一
 
 扫描步长不改变参考 k-mer 字典本身，只改变 reads 的探测位置。共享缓存目录应只由使用相同参考与 `-kf` 的任务共用。
 
+## Refilter 与可选计时
+
+Gene 和 Exon 流程中，Refilter 在首次写出读段时同步累计保留的碱基数。深度和大小均未超限时，直接将文件移至 `filtered/`，移动失败时回退到复制。超限家族沿用原有的动态调 k 和抽样规则。默认 UCE 流程不经过此阶段。
+
+k 不超过 64 时，Refilter 一次扫描同时构建正反链参考键。窗口长度不超过 11 时，每个键用两位记录命中方向。连续命中筛选通常使用比 `-kf` 更短的窗口。例如，Exon 的 `-kf 21` 对应 11 个碱基的初筛窗口。
+
+运行前设置 `TIPSEEK_REFILTER_PROFILE=1`，标准错误流会输出以制表符分隔的 `refilter_profile` 记录，每行给出阶段名称和累计工作线程耗时（秒）。统计覆盖参考读取、初筛建表、读段解码、方向判断、临时写出、动态过滤、最终文件就位和仅复制模式。部分初始化与清理时间未计入，多线程计时可能重叠。正式比较耗时时建议关闭该选项。
+
 ## 输出与检查
 
 - `ref_reads_count_dict.txt`：首次招募的逐 locus read 数。
 - `filtered_pe/`：首次招募 reads；refilter 成功后通常可清理。
 - `filtered/`：refilter 后交给组装器的 reads。
-- `large_files/`：仅在 refilter 的深度或文件大小限制触发时出现。
+- `filtered/large_files/` 暂存中间读段。单独调用 Refilter 时可用 `--keep-temporaries` 保留这些文件。
 
 某个 locus 没有 reads 并不等于生物学上缺失。应同时检查参考距离、`-kf`、`-s`、测序深度和 `ref_reads_count_dict.txt`。若大量 locus 同时为零，优先检查参考目录、样本表路径和输入 reads 格式。
 

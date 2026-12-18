@@ -32,12 +32,12 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.1 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.1) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
+The [v1.7.2 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.2) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.1/TipSeek-v1.7.1-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.1-linux-x86_64.tar.gz
-cd TipSeek-v1.7.1-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.2/TipSeek-v1.7.2-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.2-linux-x86_64.tar.gz
+cd TipSeek-v1.7.2-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -46,7 +46,7 @@ cli/tipseek --version
 For a source build, install Git, Rust 1.87 with Cargo, a C/C++ compiler and the zlib development files. The repository pins the Rust toolchain.
 
 ```bash
-git clone --branch v1.7.1 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.2 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -90,7 +90,7 @@ Check `gene_out/gene/family_summary.tsv` for recovered candidates. Multiple cand
 
 Exon mode includes gene recovery. You can start here if you need coding sequences or SCOs. Install **miniprot 0.18 or later** on your `PATH`, or install `exonerate-rs` and add `--gene-exon-backend exonerate-rs`.
 
-Gene and Exon workflows in v1.7.1 use the optimized assembler automatically. Process allocation and output formats stay the same. See [assembly timings](docs/gene_EN.md#optional-assembly-timings) to profile a run. The Linux x86_64 package includes an [optional batch helper](docs/exon_EN.md#optional-miniprot-batching) for a separate installation of miniprot 0.18-r281.
+Gene and Exon workflows in v1.7.2 automatically use the optimized [Refilter](docs/filter_EN.md#refilter-and-optional-timings) and assembler. Process allocation and output formats stay the same. See [assembly timings](docs/gene_EN.md#optional-assembly-timings) to profile a run. The Linux x86_64 package includes an [optional batch helper](docs/exon_EN.md#optional-miniprot-batching) for a separate installation of miniprot 0.18-r281.
 
 ```bash
 cli/tipseek --assembly-mode exon \
@@ -148,7 +148,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.1) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.1).
+> TipSeek contributors (2026). *TipSeek* (v1.7.2) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.2).
 
 ## Acknowledgements and license
 

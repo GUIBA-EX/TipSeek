@@ -45,12 +45,20 @@ For `-kf` values from 16 to 32, MainFilter maps a compact dictionary read-only. 
 
 The scan step does not alter the reference dictionary; it only changes which read positions are probed. Share a cache directory only among jobs using the same reference and `-kf`.
 
+## Refilter and optional timings
+
+For Gene and Exon, Refilter counts retained bases while writing the first pass. When depth and size are within limits, it moves the file to `filtered/` and falls back to copying if needed. High-depth or oversized families retain the adaptive k and subsampling rules. The default UCE workflow bypasses this stage.
+
+Refilter builds forward and reverse reference keys together for k up to 64. For windows of up to 11 bases, an exact two-bit table records the strand flags for each key. The run-length pass uses a shorter window than the input `-kf` in typical runs. For example, Exon uses an 11-base window with `-kf 21`.
+
+Set `TIPSEEK_REFILTER_PROFILE=1` before a run to print tab-separated `refilter_profile` lines to standard error. Each line gives a stage name and cumulative worker seconds. The stages cover reference loading, initial indexing, read decoding, orientation, temporary output, adaptive filtering, file publication and copy-only processing. Setup and cleanup are partly excluded. Concurrent worker times may overlap. Leave the variable unset for ordinary timing comparisons.
+
 ## Outputs and checks
 
 - `ref_reads_count_dict.txt`: first-pass read count per locus.
 - `filtered_pe/`: first-pass reads; normally removable after successful refiltering.
 - `filtered/`: refiltered reads supplied to the assembler.
-- `large_files/`: appears only when a refilter depth or size limit is reached.
+- `filtered/large_files/` stages intermediate reads. The standalone Refilter option `--keep-temporaries` retains these files.
 
 Zero recruited reads do not by themselves demonstrate biological absence. Check reference divergence, `-kf`, `-s`, sequencing depth, and the count table. If many loci are simultaneously zero, first check the reference directory, sample-table paths, and input format.
 

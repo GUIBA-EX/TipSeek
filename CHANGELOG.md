@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.2 — Faster Refilter for Gene and Exon
+
+TipSeek 1.7.2 adopts the validated Refilter implementation as the default. Existing commands, process allocation, filtering thresholds and paired-read rules stay the same.
+
+- Count retained bases during the first pass and move files directly into place when no further filtering is needed. The standalone `--keep-temporaries` option preserves intermediate files.
+- Reuse GM2 decoding buffers and format read identifiers only for records that reach the output.
+- Build both strand indexes together for k up to 64. Windows of up to 11 bases use an exact two-bit direction table.
+- Set `TIPSEEK_REFILTER_PROFILE=1` to print cumulative worker seconds for each stage to standard error. Profiling is off by default.
+
 ## v1.7.1 — Faster Gene and Exon assembly
 
 TipSeek 1.7.1 freezes the optimized reference assembler for Gene and Exon workflows. Existing commands use it automatically. Sample scheduling, `-p`, candidate ordering and output formats stay the same. UCE assembly, miniprot annotation and the Standard and Sensitive SCO presets are unchanged.

@@ -1,5 +1,7 @@
+mod profile;
 use ahash::AHashMap;
 use gm2_tools::fastx::{FastxFormat, FastxReader};
+use profile::{Clock, Stage};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::env;
 use std::ffi::OsStr;
@@ -30,7 +32,7 @@ impl FileType {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Record {
     title: Vec<u8>,
     seq: Vec<u8>,
@@ -75,51 +77,54 @@ struct Gm2Reader<R: Read> {
     reader: R,
     read_id: usize,
     suffix: String,
+    compressed: Vec<u8>,
 }
 
 impl<R: Read> Gm2Reader<R> {
-    fn next_record(&mut self) -> io::Result<Option<Record>> {
-        let mut header = [0_u8; 6];
-        let mut read_bytes = 0;
+    fn read_into(&mut self, output: &mut Record) -> io::Result<bool> {
+        loop {
+            let mut header = [0_u8; 6];
+            let mut read_bytes = 0;
 
-        while read_bytes < header.len() {
-            let n = self.reader.read(&mut header[read_bytes..])?;
-            if n == 0 {
-                if read_bytes == 0 {
-                    return Ok(None);
+            while read_bytes < header.len() {
+                let n = self.reader.read(&mut header[read_bytes..])?;
+                if n == 0 {
+                    if read_bytes == 0 {
+                        return Ok(false);
+                    }
+
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated GM2 header",
+                    ));
                 }
 
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "truncated GM2 header",
-                ));
+                read_bytes += n;
             }
 
-            read_bytes += n;
+            let (rec_len, has_phr, seq_len) = parse_gm2_header(header);
+
+            if rec_len == 0 {
+                continue;
+            }
+            resize_buffer(&mut self.compressed, rec_len);
+            self.reader.read_exact(&mut self.compressed)?;
+            if seq_len == 0 {
+                continue;
+            }
+            parse_gm2_record(&self.compressed, has_phr, seq_len, output)?;
+            self.read_id += 1;
+            return Ok(true);
         }
-
-        let (rec_len, has_phr, seq_len) = parse_gm2_header(header);
-
-        if rec_len == 0 {
-            return self.next_record();
-        }
-
-        let mut record = vec![0_u8; rec_len];
-        self.reader.read_exact(&mut record)?;
-
-        if seq_len == 0 {
-            return self.next_record();
-        }
-
-        let (seq, qual) = parse_gm2_record(&record, has_phr, seq_len)?;
-        self.read_id += 1;
-
-        Ok(Some(Record {
-            title: format!("read_{}{}", self.read_id, self.suffix).into_bytes(),
-            seq,
-            qual,
-        }))
     }
+}
+
+// Do not let a single oversized record pin megabytes for an entire family.
+fn resize_buffer(buf: &mut Vec<u8>, len: usize) {
+    if buf.capacity() > 1024 * 1024 && len < buf.capacity() / 4 {
+        *buf = Vec::new();
+    }
+    buf.resize(len, 0);
 }
 
 fn parse_gm2_header(header: [u8; 6]) -> (usize, bool, usize) {
@@ -146,6 +151,7 @@ impl RecordReader {
             return Ok(RecordReader::Gm2(Gm2Reader {
                 reader: BufReader::with_capacity(1024 * 1024, File::open(path)?),
                 read_id: 0,
+                compressed: Vec::new(),
                 suffix,
             }));
         }
@@ -156,17 +162,46 @@ impl RecordReader {
         Ok(RecordReader::Text(FastxReader::open(path, format)?))
     }
 
-    fn next_record(&mut self) -> io::Result<Option<Record>> {
+    fn read_into(&mut self, output: &mut Record) -> io::Result<bool> {
         match self {
-            RecordReader::Text(reader) => reader.next_record().map(|record| {
-                record.map(|record| Record {
-                    title: record.header.get(1..).unwrap_or_default().to_vec(),
-                    seq: record.sequence,
-                    qual: record.quality,
-                })
-            }),
-            RecordReader::Gm2(reader) => reader.next_record(),
+            Self::Gm2(reader) => reader.read_into(output),
+            Self::Text(reader) => {
+                let Some(record) = reader.next_record()? else {
+                    return Ok(false);
+                };
+                output.title.clear();
+                output
+                    .title
+                    .extend_from_slice(record.header.get(1..).unwrap_or_default());
+                output.seq = record.sequence;
+                output.qual = record.quality;
+                Ok(true)
+            }
         }
+    }
+
+    fn write_current(
+        &self,
+        record: &mut Record,
+        out: &mut impl Write,
+        file_type: FileType,
+    ) -> Result<(), String> {
+        if let Self::Gm2(reader) = self {
+            // IDs count decoded records, including those rejected by the filter.
+            record.title.clear();
+            write!(
+                &mut record.title,
+                "read_{}{}",
+                reader.read_id, reader.suffix
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        write_record(out, record, file_type)
+    }
+
+    fn next_record(&mut self) -> io::Result<Option<Record>> {
+        let mut record = Record::default();
+        Ok(self.read_into(&mut record)?.then_some(record))
     }
 }
 
@@ -174,11 +209,13 @@ fn parse_gm2_record(
     record: &[u8],
     has_phr: bool,
     seq_len: usize,
-) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    output: &mut Record,
+) -> io::Result<()> {
     let mut i = 0_usize;
     let mut j = 0_usize;
     let mut last_chunk = 0_u8;
-    let mut seq = vec![0_u8; seq_len];
+    let seq = &mut output.seq;
+    resize_buffer(seq, seq_len);
 
     while i < seq_len {
         if j >= record.len() {
@@ -219,11 +256,13 @@ fn parse_gm2_record(
     }
 
     if !has_phr {
-        return Ok((seq, Vec::new()));
+        resize_buffer(&mut output.qual, 0);
+        return Ok(());
     }
 
     i = 0;
-    let mut qual = vec![0_u8; seq_len];
+    let qual = &mut output.qual;
+    resize_buffer(qual, seq_len);
 
     while i < seq_len {
         if j >= record.len() {
@@ -261,14 +300,16 @@ fn parse_gm2_record(
         }
     }
 
-    Ok((seq, qual))
+    Ok(())
 }
 
 fn main() {
+    profile::init();
     if let Err(error) = real_main() {
         eprintln!("Error: {error}");
         process::exit(1);
     }
+    profile::report();
 }
 
 fn real_main() -> Result<(), String> {
@@ -655,7 +696,9 @@ fn filter_gene(task: Task) -> Result<(), String> {
             task.log_path.as_deref(),
             &format!("Writing reads for gene {}.", task.name),
         )?;
+        let mut clock = Clock::new();
         copy_reads(&task.name, &task.out_dir, &task.read_paths, file_type)?;
+        clock.finish(Stage::Copy);
         return Ok(());
     }
 
@@ -663,8 +706,10 @@ fn filter_gene(task: Task) -> Result<(), String> {
         task.log_path.as_deref(),
         &format!("Filtering gene {}.", task.name),
     )?;
+    let mut clock = Clock::new();
     let (ref_set, effective_len) = load_reference(&task.ref_path, task.kmer_size)?;
 
+    clock.finish(Stage::Reference);
     if effective_len == 0.0 {
         print_log(
             task.log_path.as_deref(),
@@ -674,36 +719,17 @@ fn filter_gene(task: Task) -> Result<(), String> {
     }
 
     let run_kmer = std::cmp::max(task.kmer_size / 2, task.kmer_size.saturating_sub(13)) | 1;
-    let tmp_path = run_length_filter(
-        &task.name,
-        &task.out_dir,
-        &ref_set,
-        &task.read_paths,
-        file_type,
-        run_kmer,
-        task.keep_linked_mates && task.read_paths.len() == 2,
-    )?;
-
+    let (tmp_path, total_length) =
+        run_length_filter(&task, &ref_set, file_type, run_kmer, &mut clock)?;
     kmer_filter(
-        &task.name,
-        &task.out_dir,
-        task.log_path.as_deref(),
+        &task,
         &ref_set,
         effective_len,
         &tmp_path,
         file_type,
-        task.kmer_size,
-        task.min_depth,
-        task.max_depth,
-        task.max_size,
-        task.keep_linked_mates && task.read_paths.len() == 2,
-    )?;
-
-    if !task.keep_temporaries {
-        fs::remove_file(tmp_path).map_err(|e| e.to_string())?;
-    }
-
-    Ok(())
+        total_length,
+        &mut clock,
+    )
 }
 
 // 日志既能写文件也能打屏幕，出毛病时好找线索。
@@ -771,7 +797,20 @@ fn base_code(base: u8) -> Option<u8> {
 
 // Refilter 必须保留正、反链的不同方向标记，故不能把反向互补的 key
 // canonicalize 成同一个 key；这里只复用 MainFilter 的紧凑滚动编码策略。
+// Two orientation bits per exact key. At k=11 this takes 1 MiB.
+struct PackedDirections(Vec<u8>);
+
+impl PackedDirections {
+    fn insert(&mut self, key: u64, dir: u8) {
+        self.0[(key >> 2) as usize] |= dir << (2 * (key & 3));
+    }
+    fn get(&self, key: u64) -> u8 {
+        (self.0[(key >> 2) as usize] >> (2 * (key & 3))) & 3
+    }
+}
+
 enum KmerDict {
+    Packed(PackedDirections),
     Short(AHashMap<u64, u8>),
     Medium(AHashMap<u128, u8>),
     Long(AHashMap<Vec<u8>, u8>),
@@ -780,17 +819,28 @@ enum KmerDict {
 impl KmerDict {
     fn new(kmer_size: usize) -> Self {
         match kmer_size {
-            0..=32 => Self::Short(AHashMap::new()),
+            1..=11 => Self::Packed(PackedDirections(vec![0; 1 << (2 * kmer_size - 2)])),
+            12..=32 => Self::Short(AHashMap::new()),
             33..=64 => Self::Medium(AHashMap::new()),
             _ => Self::Long(AHashMap::new()),
         }
     }
 
-    fn insert_reference(&mut self, sequence: &[u8], kmer_size: usize, orient: u8) {
+    fn insert_reference(&mut self, sequence: &[u8], k: usize) {
         match self {
-            Self::Short(map) => insert_short_kmers(map, sequence, kmer_size, orient),
-            Self::Medium(map) => insert_medium_kmers(map, sequence, kmer_size, orient),
-            Self::Long(map) => insert_long_kmers(map, sequence, kmer_size, orient),
+            Self::Packed(table) => short_reference_pairs(sequence, k, |key, rc| {
+                table.insert(key, 1);
+                table.insert(rc, 2);
+            }),
+            Self::Short(map) => short_reference_pairs(sequence, k, |key, rc| {
+                *map.entry(key).or_insert(0) |= 1;
+                *map.entry(rc).or_insert(0) |= 2;
+            }),
+            Self::Medium(map) => insert_medium_kmers(map, sequence, k),
+            Self::Long(map) => {
+                insert_long_kmers(map, sequence, k, 1);
+                insert_long_kmers(map, &reverse_complement(sequence), k, 2);
+            }
         }
     }
 
@@ -807,6 +857,7 @@ impl KmerDict {
         mut visit: impl FnMut(u8),
     ) {
         match self {
+            Self::Packed(table) => scan_short_kmers(read, kmer_size, |key| visit(table.get(key))),
             Self::Short(map) => scan_short_kmers(read, kmer_size, |key| {
                 visit(map.get(&key).copied().unwrap_or(0))
             }),
@@ -824,6 +875,7 @@ impl KmerDict {
             return false;
         }
         match self {
+            Self::Packed(table) => any_short_kmer(read, kmer_size, |key| table.get(key) != 0),
             Self::Short(map) => any_short_kmer(read, kmer_size, |key| map.contains_key(&key)),
             Self::Medium(map) => any_medium_kmer(read, kmer_size, |key| map.contains_key(&key)),
             Self::Long(map) => any_long_kmer(read, kmer_size, |key| map.contains_key(key)),
@@ -849,37 +901,46 @@ fn medium_mask(kmer_size: usize) -> u128 {
     }
 }
 
-fn insert_short_kmers(map: &mut AHashMap<u64, u8>, sequence: &[u8], k: usize, orient: u8) {
+fn short_reference_pairs(sequence: &[u8], k: usize, mut visit: impl FnMut(u64, u64)) {
     let mask = short_mask(k);
     let mut key = 0_u64;
+    let mut rc = 0_u64;
+    let shift = 2 * (k - 1);
     let mut valid = 0_usize;
     for &base in sequence {
         if let Some(code) = base_code(base) {
             key = ((key << 2) | code as u64) & mask;
+            rc = (rc >> 2) | (((3 - code) as u64) << shift);
             valid += 1;
             if valid >= k {
-                *map.entry(key).or_insert(0) |= orient;
+                visit(key, rc);
             }
         } else {
             key = 0;
+            rc = 0;
             valid = 0;
         }
     }
 }
 
-fn insert_medium_kmers(map: &mut AHashMap<u128, u8>, sequence: &[u8], k: usize, orient: u8) {
+fn insert_medium_kmers(map: &mut AHashMap<u128, u8>, sequence: &[u8], k: usize) {
     let mask = medium_mask(k);
     let mut key = 0_u128;
+    let mut rc = 0_u128;
+    let shift = 2 * (k - 1);
     let mut valid = 0_usize;
     for &base in sequence {
         if let Some(code) = base_code(base) {
             key = ((key << 2) | code as u128) & mask;
+            rc = (rc >> 2) | (((3 - code) as u128) << shift);
             valid += 1;
             if valid >= k {
-                *map.entry(key).or_insert(0) |= orient;
+                *map.entry(key).or_insert(0) |= 1;
+                *map.entry(rc).or_insert(0) |= 2;
             }
         } else {
             key = 0;
+            rc = 0;
             valid = 0;
         }
     }
@@ -992,9 +1053,7 @@ fn reverse_complement(sequence: &[u8]) -> Vec<u8> {
 fn build_kmer_dict(ref_set: &HashSet<Vec<u8>>, kmer_size: usize) -> KmerDict {
     let mut kmer_dict = KmerDict::new(kmer_size);
     for seq in ref_set {
-        kmer_dict.insert_reference(seq.as_slice(), kmer_size, 1);
-        let rev = reverse_complement(seq.as_slice());
-        kmer_dict.insert_reference(&rev, kmer_size, 2);
+        kmer_dict.insert_reference(seq, kmer_size);
     }
     kmer_dict
 }
@@ -1142,24 +1201,18 @@ fn make_readers(paths: &[PathBuf], file_type: FileType) -> Result<Vec<RecordRead
 }
 
 // 成对数据要么一块儿读到，要么一块儿结束，别把 mate 拆散喽。
-fn next_linked_read(readers: &mut [RecordReader]) -> Result<Option<Vec<Record>>, String> {
-    let mut linked = Vec::with_capacity(readers.len());
-    let mut ended = 0;
-
-    for reader in readers.iter_mut() {
-        match reader.next_record().map_err(|e| e.to_string())? {
-            Some(record) => linked.push(record),
-            None => ended += 1,
+fn next_linked_read(readers: &mut [RecordReader], records: &mut [Record]) -> Result<bool, String> {
+    debug_assert_eq!(readers.len(), records.len());
+    let mut count = 0;
+    for (reader, record) in readers.iter_mut().zip(records) {
+        if reader.read_into(record).map_err(|e| e.to_string())? {
+            count += 1;
         }
     }
-
-    if ended == 0 {
-        Ok(Some(linked))
-    } else if ended == readers.len() {
-        Ok(None)
-    } else {
-        Err("paired input files contain different numbers of records".to_string())
+    if count != 0 && count != readers.len() {
+        return Err("paired input files contain different numbers of records".to_string());
     }
+    Ok(count != 0)
 }
 
 fn write_record<W: Write>(out: &mut W, record: &Record, file_type: FileType) -> Result<(), String> {
@@ -1191,62 +1244,59 @@ fn copy_reads(
     let mut readers = make_readers(read_paths, file_type)?;
     let mut out = BufWriter::new(File::create(output_path).map_err(|e| e.to_string())?);
 
-    while let Some(linked_reads) = next_linked_read(&mut readers)? {
-        for record in linked_reads {
-            write_record(&mut out, &record, file_type)?;
+    let mut records = vec![Record::default(); readers.len()];
+    while next_linked_read(&mut readers, &mut records)? {
+        for (reader, record) in readers.iter().zip(&mut records) {
+            reader.write_current(record, &mut out, file_type)?;
         }
     }
-
-    Ok(())
+    out.flush().map_err(|e| e.to_string())
 }
 
 fn run_length_filter(
-    name: &str,
-    out_dir: &Path,
+    task: &Task,
     ref_set: &HashSet<Vec<u8>>,
-    read_paths: &[PathBuf],
     file_type: FileType,
     kmer_size: usize,
-    keep_linked_mates: bool,
-) -> Result<PathBuf, String> {
-    // 这步专看连续命中跑得顺不顺，先把大半噪声挡在门外。
+    clock: &mut Clock,
+) -> Result<(PathBuf, usize), String> {
     let output_path =
-        out_dir
+        task.out_dir
             .join("large_files")
-            .join(format!("{}{}", name, file_type.output_ext()));
+            .join(format!("{}{}", task.name, file_type.output_ext()));
     let kmer_dict = build_kmer_dict(ref_set, kmer_size);
-    let mut readers = make_readers(read_paths, file_type)?;
+    clock.finish(Stage::Index);
+    let mut readers = make_readers(&task.read_paths, file_type)?;
     let mut out = BufWriter::new(File::create(&output_path).map_err(|e| e.to_string())?);
-
-    while let Some(linked_reads) = next_linked_read(&mut readers)? {
-        let mut orient = vec![0_u8; linked_reads.len()];
-
-        for (i, record) in linked_reads.iter().enumerate() {
-            orient[i] = infer_orientation(collect_runs_stats(
-                record.seq.as_slice(),
-                &kmer_dict,
-                kmer_size,
-            ));
+    let mut records = vec![Record::default(); readers.len()];
+    let mut total = 0;
+    let mut orient = [0u8; 2];
+    while next_linked_read(&mut readers, &mut records)? {
+        clock.finish(Stage::Decode);
+        for (dir, record) in orient.iter_mut().zip(&records) {
+            *dir = infer_orientation(collect_runs_stats(&record.seq, &kmer_dict, kmer_size));
         }
-
-        if orient.len() == 2 && (1..=2).contains(&orient[0]) && orient[0] == orient[1] {
+        clock.finish(Stage::Orientation);
+        if records.len() == 2 && (1..=2).contains(&orient[0]) && orient[0] == orient[1] {
             continue;
         }
-
-        if keep_linked_mates && linked_reads.len() == 2 && orient.iter().any(|value| *value != 0) {
-            for record in &linked_reads {
-                write_record(&mut out, record, file_type)?;
-            }
-        } else {
-            for (record, value) in linked_reads.iter().zip(orient.iter()) {
-                if *value != 0 {
-                    write_record(&mut out, record, file_type)?;
+        let both = task.keep_linked_mates && records.len() == 2 && orient != [0, 0];
+        for (i, record) in records.iter_mut().enumerate() {
+            if both || orient[i] != 0 {
+                // The old temporary FASTQ re-read rejected missing qualities.
+                if file_type == FileType::Fastq && record.seq.len() != record.qual.len() {
+                    return Err("FASTQ sequence and quality lengths differ".into());
                 }
+                readers[i].write_current(record, &mut out, file_type)?;
+                total += record.seq.len();
             }
         }
+        clock.finish(Stage::Write);
     }
-
-    Ok(output_path)
+    clock.finish(Stage::Decode);
+    out.flush().map_err(|e| e.to_string())?;
+    clock.finish(Stage::Write);
+    Ok((output_path, total))
 }
 
 fn next_temp_group(
@@ -1275,7 +1325,7 @@ fn count_total_length_from_path(
     path: &Path,
     file_type: FileType,
     keep_linked_mates: bool,
-    kmer_dict: Option<&KmerDict>,
+    kmer_dict: &KmerDict,
     kmer_size: usize,
 ) -> Result<usize, String> {
     let mut reader = RecordReader::from_path(path, file_type, false, String::new())
@@ -1283,13 +1333,9 @@ fn count_total_length_from_path(
     let mut total = 0;
 
     while let Some(group) = next_temp_group(&mut reader, keep_linked_mates)? {
-        let keep = match kmer_dict {
-            Some(kmer_dict) => group
-                .iter()
-                .any(|record| filter_read(record.seq.as_slice(), kmer_dict, kmer_size)),
-            None => true,
-        };
-
+        let keep = group
+            .iter()
+            .any(|record| filter_read(&record.seq, kmer_dict, kmer_size));
         if keep {
             total += group.iter().map(|record| record.seq.len()).sum::<usize>();
         }
@@ -1298,33 +1344,37 @@ fn count_total_length_from_path(
     Ok(total)
 }
 
-#[allow(clippy::too_many_arguments)]
+fn publish(temp_path: &Path, output_path: &Path, keep: bool) -> Result<(), String> {
+    if !keep && fs::rename(temp_path, output_path).is_ok() {
+        return Ok(());
+    }
+    fs::copy(temp_path, output_path).map_err(|e| e.to_string())?;
+    if !keep {
+        fs::remove_file(temp_path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn kmer_filter(
-    name: &str,
-    out_dir: &Path,
-    log_path: Option<&Path>,
+    task: &Task,
     ref_set: &HashSet<Vec<u8>>,
     ref_length: f64,
     temp_path: &Path,
     file_type: FileType,
-    mut kmer_size: usize,
-    min_depth: i64,
-    max_depth: i64,
-    max_size: i64,
-    keep_linked_mates: bool,
+    mut total_length: usize,
+    clock: &mut Clock,
 ) -> Result<(), String> {
-    // 临时 read 过第二遍：深度够的留下，不够的就别硬塞进结果里。
-    let output_path = out_dir.join(format!("{}{}", name, file_type.output_ext()));
-    let mut total_length =
-        count_total_length_from_path(temp_path, file_type, keep_linked_mates, None, kmer_size)?;
+    let name = &task.name;
+    let log_path = task.log_path.as_deref();
+    let keep_linked_mates = task.keep_linked_mates && task.read_paths.len() == 2;
+    let mut kmer_size = task.kmer_size;
+    let (min_depth, max_depth, max_size) = (task.min_depth, task.max_depth, task.max_size);
+    let output_path = task
+        .out_dir
+        .join(format!("{}{}", name, file_type.output_ext()));
     let mut coverage = total_length as f64 / ref_length;
     let mut too_deep = coverage > max_depth as f64;
     let mut too_large = total_length / 1_000_000 > max_size as usize;
-
-    if !too_deep && !too_large {
-        fs::copy(temp_path, output_path).map_err(|e| e.to_string())?;
-        return Ok(());
-    }
 
     let min_depth = (min_depth as f64).min(max_depth as f64 / 4.0);
     let initial_kmer_size = kmer_size;
@@ -1345,7 +1395,7 @@ fn kmer_filter(
             temp_path,
             file_type,
             keep_linked_mates,
-            Some(&kmer_dict),
+            &kmer_dict,
             kmer_size,
         )?;
         coverage = total_length as f64 / ref_length;
@@ -1361,7 +1411,9 @@ fn kmer_filter(
     }
 
     if kmer_size == initial_kmer_size && !too_large {
-        fs::copy(temp_path, output_path).map_err(|e| e.to_string())?;
+        clock.finish(Stage::Adaptive);
+        publish(temp_path, &output_path, task.keep_temporaries)?;
+        clock.finish(Stage::Publish);
         return Ok(());
     }
 
@@ -1404,6 +1456,13 @@ fn kmer_filter(
         }
     }
 
+    out.flush().map_err(|e| e.to_string())?;
+    clock.finish(Stage::Adaptive);
+    drop(reader);
+    if !task.keep_temporaries {
+        fs::remove_file(temp_path).map_err(|e| e.to_string())?;
+    }
+    clock.finish(Stage::Publish);
     Ok(())
 }
 
@@ -1507,7 +1566,7 @@ mod tests {
         ambiguous[12] = b'N';
         let reads = vec![primary[0..120].to_vec(), lower, with_u, ambiguous];
 
-        for k in [3, 32, 33, 64, 65] {
+        for k in [1, 3, 10, 11, 12, 18, 32, 33, 64, 65] {
             let legacy = legacy_dict(&refs, k);
             let compact = build_kmer_dict(&refs, k);
             for read in &reads {
