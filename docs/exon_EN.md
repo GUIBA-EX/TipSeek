@@ -37,6 +37,8 @@ cli/tipseek --assembly-mode exon \
 
 The default backend requires miniprot 0.18 or later. Alternatively, select `--gene-exon-backend exonerate-rs` to use `exonerate-rs` from PATH without miniprot. TipSeek first writes recovered candidates to `exon_output/gene/`, then writes structural results to `exon_output/exon/`.
 
+Exon and Gene use the same optimized reference assembler in v1.7.1. Existing commands work unchanged. The optional [assembly timings](gene_EN.md#optional-assembly-timings) exclude the subsequent protein-guided annotation step.
+
 ## Optional miniprot batching
 
 ### Linux binary package

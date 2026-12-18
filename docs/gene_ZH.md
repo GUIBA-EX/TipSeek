@@ -20,6 +20,12 @@ TipSeek 对每个样本和 family 完成 reads 招募、refilter 与候选组装
 
 如需蛋白引导的 CDS、exon、intron 与 supercontig，应使用 `--assembly-mode exon`；详见 [exon 注释说明](exon_ZH.md)。`gene-resolve` 消费结构化的 `exon/` 输出，而不是未注释的 `gene/` 目录。
 
+### 可选的组装阶段计时
+
+运行 Gene 或 Exon 前设置 `TIPSEEK_ASSEMBLER_PROFILE=1`，每个组装进程会向标准错误流输出以 `assembly_profile` 开头的记录，单位为秒。统计项包括读段准备、自动选 k、参考索引或投影、建图、种子准备、图遍历、读段支持度计算和结果写出。图遍历已扣除支持度计算时间。各项之和不含部分初始化和清理开销，多样本并发时各进程的计时可能重叠。
+
+默认关闭计时。启用后保持原有进程分配和结果文件。
+
 ## 工作流边界
 
 | 调用 | 输入 | 作用 | 主要输出 |

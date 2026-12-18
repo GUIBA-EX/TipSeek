@@ -20,6 +20,12 @@ TipSeek recruits and refilters reads, assembles candidates for every sample and 
 
 For protein-guided CDS, exon, intron, and supercontig output, run `--assembly-mode exon`; see the [exon annotation guide](exon_EN.md). `gene-resolve` consumes that structural `exon/` output, not the unannotated `gene/` directory.
 
+### Optional assembly timings
+
+Set `TIPSEEK_ASSEMBLER_PROFILE=1` for a Gene or Exon run to print cumulative seconds per assembler process to standard error. Lines beginning with `assembly_profile` cover read preparation, automatic k selection, reference indexing or projection, graph construction, seed preparation, traversal, read support and output. Traversal excludes the time spent computing read support. The sum omits some setup and cleanup costs. With concurrent samples, the process totals can overlap.
+
+Leave the variable unset for normal runs. Profiling preserves the sample process allocation and result files.
+
 ## Workflow boundaries
 
 | Invocation | Input | Role | Main output |

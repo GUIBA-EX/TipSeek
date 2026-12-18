@@ -4,7 +4,10 @@
 //! 目标是保留上游 Python `main_assembler.py` 的参考辅助 DBG 行为，同时把
 //! 热路径中的 DNA 编码、文件读取和容器操作换成 Rust。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+mod profile;
+use ahash::{AHashMap, AHashSet};
+use profile::Stage;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -42,6 +45,7 @@ struct KmerInfo {
     reverse: bool,
     ref_depth: u32,
     insertion_order: usize,
+    incoming: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -226,12 +230,12 @@ fn for_each_rc_kmer_rtl(
         return;
     }
     let last_forward_start = seq.len() - k - min_start;
-    let mut value = encode(&seq[..k]).expect("normalized DNA");
-    let mask = (1u128 << (2 * k)) - 1;
+    let mut value = reverse_kmer(encode(&seq[..k]).expect("normalized DNA"), k);
     for start in 0..=last_forward_start {
-        visit(reverse_kmer(value, k), start);
+        visit(value, start);
         if start < last_forward_start {
-            value = ((value << 2) & mask) | base_code(seq[start + k]).expect("normalized DNA");
+            let base = base_code(seq[start + k]).expect("normalized DNA");
+            value = (value >> 2) | ((3 - base) << (2 * (k - 1)));
         }
     }
 }
@@ -245,13 +249,10 @@ fn encode(seq: &[u8]) -> Option<u128> {
 }
 
 fn reverse_kmer(value: u128, k: usize) -> u128 {
-    let mut source = value;
-    let mut result = 0;
-    for _ in 0..k {
-        result = (result << 2) | (3 - (source & 3));
-        source >>= 2;
-    }
-    result
+    // Reverse the order of two-bit bases, then complement both bits.
+    const EVEN: u128 = u128::MAX / 3;
+    let rev = (!value).reverse_bits();
+    (((rev & EVEN) << 1) | ((rev >> 1) & EVEN)) >> (128 - 2 * k)
 }
 
 fn reverse_complement(seq: &str) -> String {
@@ -396,39 +397,40 @@ fn fasta_files(reference: &Path) -> io::Result<Vec<(String, PathBuf)>> {
         .collect())
 }
 
-fn build_ref_dict(path: &Path, k: usize) -> io::Result<(HashMap<u128, RefInfo>, u32)> {
+// Both cached and streaming paths visit records and strands in the same order.
+fn visit_reference(
+    path: &Path,
+    k: usize,
+    mut visit: impl FnMut(u128, u16, bool),
+) -> io::Result<u32> {
     let records = read_fasta(path)?;
     let ref_count = records.len() as u32;
-    let mut dict = HashMap::new();
     for (_, raw) in records {
         let seq = normalize_dna(&raw);
         if seq.len() < k {
             continue;
         }
         let count = seq.len() - k + 1;
-        for reverse in [false, true] {
-            let oriented: Vec<u8> = if reverse {
-                reverse_complement(&String::from_utf8_lossy(&seq)).into_bytes()
-            } else {
-                seq.clone()
-            };
-            for j in 0..count {
-                // 上游把 base-4 整数从最低位往前挪；j=0 对应序列最右端的 k-mer。
-                let start = oriented.len() - k - j;
-                let key = encode(&oriented[start..start + k]).expect("normalized DNA");
-                let entry = dict.entry(key).or_insert(RefInfo {
-                    depth: 0,
-                    position: 0,
-                    reverse,
-                });
-                entry.depth += 1;
-                if entry.depth == 1 {
-                    entry.position = (((j + 1) * 1000) / count) as u16;
-                    entry.reverse = reverse;
-                }
-            }
-        }
+        let mut add =
+            |key, j: usize, reverse| visit(key, (((j + 1) * 1000) / count) as u16, reverse);
+        // Forward first: the first encounter determines position and strand.
+        for_each_kmer_rtl(&seq, k, 0, |key, j| add(key, j, false));
+        for_each_rc_kmer_rtl(&seq, k, 0, |key, j| add(key, j, true));
     }
+    Ok(ref_count)
+}
+
+fn build_ref_dict(path: &Path, k: usize) -> io::Result<(HashMap<u128, RefInfo>, u32)> {
+    let mut dict = HashMap::new();
+    let ref_count = visit_reference(path, k, |key, position, reverse| {
+        dict.entry(key)
+            .or_insert(RefInfo {
+                depth: 0,
+                position,
+                reverse,
+            })
+            .depth += 1;
+    })?;
     Ok((dict, ref_count))
 }
 
@@ -680,8 +682,8 @@ fn make_ref_dict(
     let _ = write_ref_cache(&cache_path, path, k, &built.0, built.1);
     Ok(built)
 }
-fn make_reads_dict(reads: &[String]) -> (HashMap<String, u32>, usize) {
-    let mut slices = HashMap::new();
+fn make_reads_dict(reads: &[String]) -> (AHashMap<String, u32>, usize) {
+    let mut slices = AHashMap::new();
     let read_len = reads
         .iter()
         .find(|read| !read.is_empty())
@@ -691,67 +693,96 @@ fn make_reads_dict(reads: &[String]) -> (HashMap<String, u32>, usize) {
         return (slices, 0);
     }
     for read in reads {
-        for oriented in [read.clone(), reverse_complement(read)] {
-            if oriented.len() < slice_len {
-                continue;
-            }
-            let start = (oriented.len() - slice_len) / 2;
-            *slices
-                .entry(oriented[start..start + slice_len].to_owned())
-                .or_insert(0) += 1;
+        if read.len() < slice_len {
+            continue;
         }
+        let start = (read.len() - slice_len) / 2;
+        let end = read.len() - start;
+        *slices
+            .entry(read[start..start + slice_len].to_owned())
+            .or_insert(0) += 1;
+        // For an odd overhang the opposite strand starts one base later.
+        *slices
+            .entry(reverse_complement(&read[end - slice_len..end]))
+            .or_insert(0) += 1;
     }
     (slices, slice_len)
 }
-fn make_graph(
-    reads: &[String],
-    k: usize,
-    reference: &HashMap<u128, RefInfo>,
-) -> HashMap<u128, KmerInfo> {
+trait GraphKey: Copy + Eq + std::hash::Hash + Into<u128> {
+    fn from_kmer(key: u128) -> Self;
+}
+
+impl GraphKey for u64 {
+    fn from_kmer(key: u128) -> Self {
+        debug_assert!(key <= u64::MAX as u128);
+        key as u64
+    }
+}
+
+impl GraphKey for u128 {
+    fn from_kmer(key: u128) -> Self {
+        key
+    }
+}
+
+type Graph<K> = AHashMap<K, KmerInfo>;
+
+// Sort by destination k-mer, then by preceding base. This preserves the
+// historical per-read insertion order and keeps all incoming edge evidence.
+// A (k+1)-mer needs up to 128 bits even when the node key fits in 64 bits.
+fn read_edges(seq: &[u8], k: usize, edges: &mut Vec<u128>) {
+    edges.clear();
+    if seq.len() <= k {
+        return;
+    }
+    edges.reserve(2 * (seq.len() - k));
+    let shift = 2 * k;
+    let mask = (1u128 << shift) - 1;
+    let mut forward = encode(&seq[..k]).expect("normalized DNA");
+    let mut reverse = reverse_kmer(forward, k);
+    for &base in &seq[k..] {
+        let next = base_code(base).expect("normalized DNA");
+        // The reverse edge ends at the RC of the previous forward node.
+        let rc_predecessor = 3 - next;
+        edges.push((reverse << 2) | rc_predecessor);
+        reverse = (reverse >> 2) | (rc_predecessor << (shift - 2));
+        let predecessor = forward >> (shift - 2);
+        forward = ((forward << 2) & mask) | next;
+        edges.push((forward << 2) | predecessor);
+    }
+    edges.sort_unstable();
+}
+
+fn make_graph<K: GraphKey>(reads: &[String], k: usize) -> Graph<K> {
+    let _timer = profile::start(Stage::Graph);
     let estimated = reads
         .iter()
         .map(|read| read.len().saturating_sub(k))
         .sum::<usize>()
         .saturating_mul(2);
     let mut insertion_order = 0usize;
-    let mut graph = HashMap::with_capacity(estimated.min(reference.len().saturating_mul(2)));
+    let mut graph = Graph::<K>::with_capacity(estimated / 4);
+    let mut edges = Vec::new();
     for read in reads {
-        let bytes = read.as_bytes();
-        if bytes.len() <= k {
-            continue;
-        } // 保留 Python range(0, read_len-k) 的历史边界。
-          // 数组排序去重仍按升序入图，与 BTreeSet 的现有顺序一致，但不再逐节点分配。
-        let mut unique = Vec::with_capacity((bytes.len() - k).saturating_mul(2));
-        for_each_kmer_rtl(bytes, k, 1, |key, _| unique.push(key));
-        for_each_rc_kmer_rtl(bytes, k, 1, |key, _| unique.push(key));
-        unique.sort_unstable();
-        unique.dedup();
-        for key in unique {
-            let entry = graph.entry(key).or_insert_with(|| {
-                let info = match reference.get(&key) {
-                    Some(info) => KmerInfo {
-                        depth: 0,
-                        position: if info.reverse {
-                            1000 - info.position
-                        } else {
-                            info.position
-                        },
-                        reverse: info.reverse,
-                        ref_depth: info.depth,
-                        insertion_order,
-                    },
-                    None => KmerInfo {
-                        depth: 0,
-                        position: 1023,
-                        reverse: true,
-                        ref_depth: 0,
-                        insertion_order,
-                    },
+        read_edges(read.as_bytes(), k, &mut edges);
+        for group in edges.chunk_by(|a, b| a >> 2 == b >> 2) {
+            let key = group[0] >> 2;
+            let entry = graph.entry(K::from_kmer(key)).or_insert_with(|| {
+                let info = KmerInfo {
+                    depth: 0,
+                    position: 1023,
+                    reverse: true,
+                    ref_depth: 0,
+                    insertion_order,
+                    incoming: 0,
                 };
                 insertion_order += 1;
                 info
             });
             entry.depth += 1;
+            for edge in group {
+                entry.incoming |= 1 << (edge & 3);
+            }
         }
     }
     graph
@@ -760,7 +791,7 @@ fn make_graph(
 /// 按上游 `Calculate_Kmer_Size` 的统计规则选自动 k；输入正是 reads_dict 的键。
 fn calculate_kmer_size(
     ref_path: &Path,
-    reads: &HashMap<String, u32>,
+    reads: &AHashMap<String, u32>,
     slice_len: usize,
     mut k_min: usize,
     k_max: usize,
@@ -775,17 +806,52 @@ fn calculate_kmer_size(
     if k_min > k_max {
         return Ok(k_min);
     }
-    let mut observed: HashMap<u128, u32> = HashMap::with_capacity(reads.len().saturating_mul(16));
+    if k_min <= 32 {
+        select_k::<u64>(ref_path, reads, slice_len, k_min, k_max, error_limit)
+    } else {
+        select_k::<u128>(ref_path, reads, slice_len, k_min, k_max, error_limit)
+    }
+}
+
+// Visit in reference coordinates from right to left, keeping the same run
+// boundaries as the original forward-strand scan.
+fn canonical_windows(seq: &[u8], k: usize, mut visit: impl FnMut(u128)) {
+    if seq.len() < k {
+        return;
+    }
+    let start = seq.len() - k;
+    let mut forward = encode(&seq[start..]).expect("normalized DNA");
+    let mut reverse = reverse_kmer(forward, k);
+    let mask = (1u128 << (2 * k)) - 1;
+    visit(forward.min(reverse));
+    for &b in seq[..start].iter().rev() {
+        let base = base_code(b).expect("normalized DNA");
+        forward = (forward >> 2) | (base << (2 * k - 2));
+        reverse = ((reverse << 2) & mask) | (3 - base);
+        visit(forward.min(reverse));
+    }
+}
+
+fn select_k<K: GraphKey>(
+    ref_path: &Path,
+    reads: &AHashMap<String, u32>,
+    slice_len: usize,
+    k_min: usize,
+    k_max: usize,
+    error_limit: u32,
+) -> io::Result<usize> {
+    // Odd k precludes reverse-complement palindromes. Each physical window
+    // contributed once to each of two distinct strand counts in the old table.
+    debug_assert!(k_min % 2 == 1);
+    let mut observed = AHashMap::<K, u32>::with_capacity(reads.len().saturating_mul(16));
     for read in reads.keys() {
-        let bytes = read.as_bytes();
-        for_each_kmer_rtl(bytes, k_min, 0, |key, _| {
-            *observed.entry(key).or_insert(0) += 1
-        });
-        for_each_rc_kmer_rtl(bytes, k_min, 0, |key, _| {
-            *observed.entry(key).or_insert(0) += 1
+        canonical_windows(read.as_bytes(), k_min, |key| {
+            let n = observed.entry(K::from_kmer(key)).or_default();
+            if *n <= error_limit {
+                *n = n.saturating_add(1);
+            }
         });
     }
-    observed.retain(|_, count| *count > error_limit);
     let width = k_max - k_min + 1;
     let mut run_stats = vec![0u32; width];
     for (_, raw) in read_fasta(ref_path)? {
@@ -794,9 +860,11 @@ fn calculate_kmer_size(
             continue;
         }
         let mut runs = vec![0usize];
-        for start in (0..=sequence.len() - k_min).rev() {
-            let key = encode(&sequence[start..start + k_min]).expect("normalized DNA");
-            if observed.contains_key(&key) {
+        canonical_windows(&sequence, k_min, |key| {
+            if observed
+                .get(&K::from_kmer(key))
+                .is_some_and(|&n| n > error_limit)
+            {
                 let last = runs.last_mut().expect("initial run");
                 *last += 1;
                 if *last >= width {
@@ -805,7 +873,7 @@ fn calculate_kmer_size(
             } else if *runs.last().expect("initial run") != 0 {
                 runs.push(0);
             }
-        }
+        });
         for run in runs {
             if run == 0 {
                 continue;
@@ -878,12 +946,12 @@ fn quartile(values: &[u32]) -> Option<(f64, f64, f64, u32)> {
     ))
 }
 
-fn walk_graph(
-    graph: &HashMap<u128, KmerInfo>,
+fn walk_graph<K: GraphKey>(
+    graph: &Graph<K>,
     seed: u128,
     k: usize,
     mut iteration: usize,
-) -> (Vec<Walk>, HashSet<u128>, Vec<u16>, u32) {
+) -> (Vec<Walk>, AHashSet<u128>, Vec<u16>, u32) {
     let suffix_mask = (1u128 << (2 * k - 2)) - 1;
     let mut path = vec![seed];
     let mut seen: HashMap<u128, u32> = HashMap::from([(seed, 1)]);
@@ -897,13 +965,13 @@ fn walk_graph(
     let mut position = 0u16;
     let mut distance = 0usize;
     let mut best = 0u32;
-    let mut used: HashSet<u128> = HashSet::from([seed]);
+    let mut used: AHashSet<u128> = AHashSet::from_iter([seed]);
     while iteration > 0 {
         let next_start = (path.last().unwrap() & suffix_mask) << 2;
         let mut nodes: Vec<_> = (0..4u128)
             .filter_map(|base| {
                 let key = next_start + base;
-                let info = graph.get(&key)?;
+                let info = graph.get(&K::from_kmer(key))?;
                 if seen.get(&key).copied().unwrap_or(0) != 0 {
                     None
                 } else {
@@ -959,7 +1027,7 @@ fn process_walks(
     mut walks: Vec<Walk>,
     max_weight: u32,
     slice_len: usize,
-    reads: &HashMap<String, u32>,
+    reads: &AHashMap<String, u32>,
     soft: usize,
 ) -> Vec<Candidate> {
     for walk in &mut walks {
@@ -1002,26 +1070,34 @@ fn process_walks(
     out
 }
 
-fn slice_support(sequence: &str, slice_len: usize, reads: &HashMap<String, u32>) -> u32 {
-    if slice_len == 0 || sequence.len() <= slice_len {
-        return 0;
-    }
-    let mut total = 0;
-    // 仍故意漏掉最后一个窗口，和 Python range(contig_len-slice_len) 对齐。
-    for j in 0..(sequence.len() - slice_len) {
-        let end = sequence.len() - j;
-        total += reads
-            .get(&sequence[end - slice_len..end])
-            .copied()
-            .unwrap_or(0);
-    }
-    total
+fn slice_support(sequence: &str, slice_len: usize, reads: &AHashMap<String, u32>) -> u32 {
+    support_span(sequence, slice_len, reads).0
 }
 
-struct ContigSearch<'a> {
-    reads: &'a HashMap<String, u32>,
+// Preserve the upstream omission of start zero. Use full slice equality for
+// both support and coverage, including after hash collisions.
+fn support_span(sequence: &str, slice_len: usize, reads: &AHashMap<String, u32>) -> (u32, usize) {
+    if slice_len == 0 || sequence.len() <= slice_len {
+        return (0, 0);
+    }
+    let _timer = profile::start(Stage::Support);
+    let mut total = 0;
+    let mut left = sequence.len();
+    let mut right = 0usize;
+    for start in (1..=sequence.len() - slice_len).rev() {
+        if let Some(count) = reads.get(&sequence[start..start + slice_len]) {
+            total += count;
+            left = start;
+            right = right.max(start + slice_len);
+        }
+    }
+    (total, right.saturating_sub(left))
+}
+
+struct ContigSearch<'a, K> {
+    reads: &'a AHashMap<String, u32>,
     slice_len: usize,
-    graph: &'a HashMap<u128, KmerInfo>,
+    graph: &'a Graph<K>,
     seed: u128,
     k: usize,
     cov_min: f64,
@@ -1032,23 +1108,10 @@ struct ContigSearch<'a> {
 // Unanchored recovery emits only unambiguous graph paths. It must not spend
 // thousands of branch combinations inventing repeat traversals without a reference
 // anchor. Branch boundaries remain separate candidates for annotation/read audit.
-fn observed_edges(reads: &[String], k: usize) -> HashSet<u128> {
-    let mut edges = HashSet::new();
-    for read in reads {
-        for window in read.as_bytes().windows(k + 1) {
-            if let Some(edge) = encode(window) {
-                edges.insert(edge);
-                edges.insert(reverse_kmer(edge, k + 1));
-            }
-        }
-    }
-    edges
-}
-
-fn get_unanchored_contig(
-    search: ContigSearch<'_>,
-    observed: Option<&HashSet<u128>>,
-) -> (Vec<Candidate>, HashSet<u128>, i32) {
+fn get_unanchored_contig<K: GraphKey>(
+    search: ContigSearch<'_, K>,
+    require_observed: bool,
+) -> (Vec<Candidate>, AHashSet<u128>, i32) {
     let ContigSearch {
         reads,
         slice_len,
@@ -1058,34 +1121,61 @@ fn get_unanchored_contig(
         ..
     } = search;
     let mask = (1u128 << (2 * k - 2)) - 1;
-    let mut used = HashSet::from([seed, reverse_kmer(seed, k)]);
+    let mut used = AHashSet::from_iter([seed, reverse_kmer(seed, k)]);
     let mut extend = |start: u128| {
         let mut current = start;
         let mut bases = String::new();
         let mut weight = 0;
         loop {
             let prefix = (current & mask) << 2;
-            let next: Vec<_> = (0..4)
-                .map(|b| prefix + b)
-                .filter(|n| graph.contains_key(n))
-                .filter(|n| observed.is_none_or(|e| e.contains(&((current << 2) | (n & 3)))))
-                .collect();
-            if next.len() != 1 {
-                break;
+            // Each observed edge also entered the reverse graph. Its incoming
+            // bits, complemented, are the outgoing bases on this strand. If
+            // filtering removed the reverse node, check all four as before.
+            let mut outgoing = if require_observed {
+                graph
+                    .get(&K::from_kmer(reverse_kmer(current, k)))
+                    .map_or(15, |rc| rc.incoming.reverse_bits() >> 4)
+            } else {
+                15
+            };
+            let pred_bit = 1 << (current >> (2 * k - 2));
+            let mut next = None;
+            while outgoing != 0 {
+                let b = outgoing.trailing_zeros();
+                outgoing &= outgoing - 1;
+                let node = prefix | u128::from(b);
+                if let Some(info) = graph.get(&K::from_kmer(node)) {
+                    if require_observed && info.incoming & pred_bit == 0 {
+                        continue;
+                    }
+                    if next.is_some() {
+                        next = None;
+                        break;
+                    }
+                    next = Some((node, info));
+                }
             }
-            let node = next[0];
-            let incoming = (0..4)
-                .map(|b| (b << (2 * k - 2)) | (node >> 2))
-                .filter(|n| graph.contains_key(n))
-                .filter(|n| observed.is_none_or(|e| e.contains(&((n << 2) | (node & 3)))))
-                .count();
-            if incoming != 1 || used.contains(&node) || used.contains(&reverse_kmer(node, k)) {
+            let Some((node, info)) = next else { break };
+            // The reverse seed may itself be absent after depth filtering.
+            // In that case count the surviving predecessors explicitly.
+            let incoming = if require_observed && info.incoming == pred_bit && current != start {
+                1
+            } else {
+                (0..4)
+                    .filter(|b| !require_observed || info.incoming & (1 << b) != 0)
+                    .map(|b| (b << (2 * k - 2)) | (node >> 2))
+                    .filter(|&n| graph.contains_key(&K::from_kmer(n)))
+                    .take(2)
+                    .count()
+            };
+            // The used set always contains both orientations.
+            if incoming != 1 || used.contains(&node) {
                 break;
             }
             used.insert(node);
             used.insert(reverse_kmer(node, k));
             bases.push(base_char(node & 3) as char);
-            weight += graph[&node].depth;
+            weight += info.depth;
             current = node;
         }
         (bases, weight)
@@ -1100,13 +1190,13 @@ fn get_unanchored_contig(
         weight: left_weight + right_weight,
     };
     let position = graph
-        .get(&seed)
+        .get(&K::from_kmer(seed))
         .filter(|info| info.ref_depth > 0)
         .map_or(-2, |info| i32::from(info.position));
     (vec![candidate], used, position)
 }
 
-fn get_contigs(search: ContigSearch<'_>) -> (Vec<Candidate>, HashSet<u128>, i32) {
+fn get_contigs<K: GraphKey>(search: ContigSearch<'_, K>) -> (Vec<Candidate>, AHashSet<u128>, i32) {
     let ContigSearch {
         reads,
         slice_len,
@@ -1156,20 +1246,7 @@ fn get_contigs(search: ContigSearch<'_>) -> (Vec<Candidate>, HashSet<u128>, i32)
                 seed_seq,
                 r.sequence
             );
-            let mut support = 0;
-            let mut left_coord = sequence.len();
-            let mut right_coord = 0;
-            if slice_len > 0 && sequence.len() > slice_len {
-                for j in 0..(sequence.len() - slice_len) {
-                    let end = sequence.len() - j;
-                    if let Some(count) = reads.get(&sequence[end - slice_len..end]) {
-                        left_coord = left_coord.min(end - slice_len);
-                        right_coord = right_coord.max(end);
-                        support += count;
-                    }
-                }
-            }
-            let cov_len = right_coord.saturating_sub(left_coord);
+            let (support, cov_len) = support_span(&sequence, slice_len, reads);
             let cov_depth = support as f64 * slice_len as f64 / 0.9;
             if cov_min > 0.0
                 && (cov_len == 0
@@ -1190,10 +1267,10 @@ fn get_contigs(search: ContigSearch<'_>) -> (Vec<Candidate>, HashSet<u128>, i32)
     (candidates, used, pos)
 }
 
-fn write_trace(
+fn write_trace<K: GraphKey>(
     trace_root: &Path,
     key: &str,
-    graph: &HashMap<u128, KmerInfo>,
+    graph: &Graph<K>,
     seeds: &[(u128, u32, u16, u32, usize)],
 ) -> io::Result<()> {
     let trace_dir = trace_root.join(key);
@@ -1207,7 +1284,7 @@ fn write_trace(
             graph_out,
             "{}\t{}\t{}\t{}\t{}\t{}",
             rank,
-            kmer,
+            (*kmer).into(),
             info.depth,
             info.position,
             u8::from(info.reverse),
@@ -1260,17 +1337,10 @@ fn write_read_trace(trace_root: &Path, key: &str, reads: &[String], k: usize) ->
     Ok(())
 }
 
-fn process_locus(
-    args: &Args,
-    key: &str,
-    ref_path: &Path,
-    ref_count: u32,
-    _index: usize,
-    _total: usize,
-) -> io::Result<(String, String, u32)> {
+fn process_locus(args: &Args, key: &str, ref_path: &Path) -> io::Result<(String, String, u32)> {
     let sample_dir = &args.output;
     let best_path = sample_dir.join("results").join(format!("{key}.fasta"));
-    let all_path = sample_dir.join("contigs_all").join(format!("{key}.fasta"));
+
     if best_path.exists() {
         return Ok((key.to_owned(), "skipped".to_owned(), 0));
     }
@@ -1285,31 +1355,81 @@ fn process_locus(
         fs::remove_file(&best_path)?;
         return Ok((key.to_owned(), "no filtered file".to_owned(), 0));
     };
+    let timer = profile::start(Stage::Reads);
     let raw_reads = read_sequences(&read_path, fasta, args.exhaust_seeds)?;
     let (reads, slice_len) = make_reads_dict(&raw_reads);
     if reads.is_empty() {
         fs::remove_file(&best_path)?;
         return Ok((key.to_owned(), "no reads".to_owned(), 0));
     }
+    drop(timer);
     let mut k = args.ka;
     if k == 0 {
+        let _timer = profile::start(Stage::AutoK);
         k = calculate_kmer_size(
             ref_path, &reads, slice_len, args.k_min, args.k_max, args.limit,
         )?;
     }
+    if let Some(trace_root) = &args.trace_dir {
+        write_read_trace(trace_root, key, &raw_reads, k)?;
+    }
+    if k <= 32 {
+        assemble_locus::<u64>(args, key, ref_path, raw_reads, &reads, slice_len, k)
+    } else {
+        assemble_locus::<u128>(args, key, ref_path, raw_reads, &reads, slice_len, k)
+    }
+}
+
+// Without a persistent dictionary, project the reference directly onto the
+// read graph. Reference-only nodes were never eligible for graph traversal.
+fn project_reference<K: GraphKey>(
+    graph: &mut Graph<K>,
+    path: &Path,
+    k: usize,
+    cache: Option<&Path>,
+) -> io::Result<u32> {
+    let _timer = profile::start(Stage::Reference);
+    let mut update = |key, position, reverse, depth| {
+        if let Some(node) = graph.get_mut(&K::from_kmer(key)) {
+            if node.ref_depth == 0 {
+                node.position = if reverse { 1000 - position } else { position };
+                node.reverse = reverse;
+            }
+            node.ref_depth += depth;
+        }
+    };
+    if cache.is_some() {
+        let (reference, count) = make_ref_dict(path, k, cache)?;
+        for (key, info) in reference {
+            update(key, info.position, info.reverse, info.depth);
+        }
+        Ok(count)
+    } else {
+        visit_reference(path, k, |key, pos, rev| update(key, pos, rev, 1))
+    }
+}
+
+fn assemble_locus<K: GraphKey>(
+    args: &Args,
+    key: &str,
+    ref_path: &Path,
+    raw_reads: Vec<String>,
+    reads: &AHashMap<String, u32>,
+    slice_len: usize,
+    k: usize,
+) -> io::Result<(String, String, u32)> {
+    let mut graph = make_graph::<K>(&raw_reads, k);
+    drop(raw_reads);
+    let ref_count =
+        project_reference(&mut graph, ref_path, k, args.reference_cache_dir.as_deref())?;
+    let best_path = args.output.join("results").join(format!("{key}.fasta"));
+    let all_path = args.output.join("contigs_all").join(format!("{key}.fasta"));
     let soft = if args.soft_boundary == -1 {
         slice_len / 2
     } else {
         args.soft_boundary.max(0) as usize
     };
-    if let Some(trace_root) = &args.trace_dir {
-        write_read_trace(trace_root, key, &raw_reads, k)?;
-    }
-    let (reference, _) = make_ref_dict(ref_path, k, args.reference_cache_dir.as_deref())?;
-    let mut graph = make_graph(&raw_reads, k, &reference);
-    // Node overlap alone can invent edges never traversed by any read. Only
-    // exon rescue uses observed edges; legacy reference assembly is unchanged.
-    let observed = args.exhaust_seeds.then(|| observed_edges(&raw_reads, k));
+    let timer = profile::start(Stage::Seeds);
     if args.limit > 0 {
         graph.retain(|_, info| info.depth > args.limit || info.ref_depth > 0);
     }
@@ -1341,9 +1461,9 @@ fn process_locus(
                 // no exact nucleotide seed with the reference. Exon mode must
                 // also visit their supported graph components. One orientation
                 // per unanchored kmer avoids duplicate reverse searches.
-                || (args.exhaust_seeds && v.ref_depth == 0 && **key <= reverse_kmer(**key, k))
+                || (args.exhaust_seeds && v.ref_depth == 0 && (**key).into() <= reverse_kmer((**key).into(), k))
         })
-        .map(|(&kmer, v)| (kmer, v.depth, v.position, v.ref_depth, v.insertion_order))
+        .map(|(&kmer, v)| (kmer.into(), v.depth, v.position, v.ref_depth, v.insertion_order))
         .collect();
     seeds.sort_by(|a, b| (b.3, b.1, a.4).cmp(&(a.3, a.1, b.4)));
     if let Some(trace_root) = &args.trace_dir {
@@ -1354,15 +1474,16 @@ fn process_locus(
         return Ok((key.to_owned(), "no seed".to_owned(), 0));
     }
     let initial = seeds.len();
-    let seed_set: HashSet<u128> = seeds.iter().map(|seed| seed.0).collect();
+    // Seed rank also answers membership queries. Discard sorting and trace
+    // metadata before traversal, retaining the original rank for each key.
+    let mut seeds: Vec<K> = seeds.into_iter().map(|s| K::from_kmer(s.0)).collect();
+    let seed_ranks: AHashMap<K, usize> =
+        seeds.iter().enumerate().map(|(i, &key)| (key, i)).collect();
     let mut high = Vec::new();
     let mut low = Vec::new();
-    let seed_ranks: HashMap<u128, usize> = if args.exhaust_seeds {
-        seeds.iter().enumerate().map(|(i, s)| (s.0, i)).collect()
-    } else {
-        HashMap::new()
-    };
     let mut visited_seeds = vec![false; if args.exhaust_seeds { seeds.len() } else { 0 }];
+    drop(timer);
+    let timer = profile::start(Stage::Walk);
     let mut cursor = 0;
     loop {
         let starting_seed = if args.exhaust_seeds {
@@ -1372,15 +1493,15 @@ fn process_locus(
             if cursor == seeds.len() {
                 break;
             }
-            seeds[cursor].0
+            seeds[cursor].into()
         } else {
             if seeds.is_empty() || seeds.len() as f64 <= initial as f64 * 0.5 {
                 break;
             }
-            seeds[0].0
+            seeds[0].into()
         };
         let search = ContigSearch {
-            reads: &reads,
+            reads,
             slice_len,
             graph: &graph,
             seed: starting_seed,
@@ -1390,34 +1511,38 @@ fn process_locus(
             soft,
         };
         let (candidates, used, position) = if args.exhaust_seeds {
-            get_unanchored_contig(search, observed.as_ref())
+            get_unanchored_contig(search, true)
         } else {
             get_contigs(search)
         };
-        if args.exhaust_seeds {
-            visited_seeds[cursor] = true;
-            for &key in &used {
-                for oriented in [key, reverse_kmer(key, k)] {
-                    if let Some(&rank) = seed_ranks.get(&oriented) {
-                        visited_seeds[rank] = true;
-                    }
+        let mut used_seed_count = 0;
+        // Exhaustive walks insert both orientations together, even at the
+        // starting seed. Count each distinct oriented seed exactly once.
+        for &key in &used {
+            if let Some(&rank) = seed_ranks.get(&K::from_kmer(key)) {
+                used_seed_count += 1;
+                if args.exhaust_seeds {
+                    visited_seeds[rank] = true;
                 }
             }
-        } else {
-            seeds.retain(|seed| {
-                seed.0 != starting_seed
-                    && !used.contains(&seed.0)
-                    && !used.contains(&reverse_kmer(seed.0, k))
+        }
+        if !args.exhaust_seeds {
+            seeds.retain(|&seed| {
+                let key = seed.into();
+                key != starting_seed
+                    && !used.contains(&key)
+                    && !used.contains(&reverse_kmer(key, k))
             });
         }
-        let used_seed_count = seed_set.intersection(&used).count();
         for candidate in candidates {
-            let position =
-                if args.exhaust_seeds && graph[&starting_seed].ref_depth == 0 && position < 0 {
-                    -2
-                } else {
-                    position
-                };
+            let position = if args.exhaust_seeds
+                && graph[&K::from_kmer(starting_seed)].ref_depth == 0
+                && position < 0
+            {
+                -2
+            } else {
+                position
+            };
             let record = (candidate, used_seed_count, position);
             if record.0.support as usize * slice_len > record.0.sequence.len() {
                 high.push(record);
@@ -1426,6 +1551,8 @@ fn process_locus(
             }
         }
     }
+    drop(timer);
+    let _timer = profile::start(Stage::Output);
     let low_quality = high.is_empty();
     let mut selected = if args.exhaust_seeds {
         high.extend(low);
@@ -1440,7 +1567,7 @@ fn process_locus(
         return Ok((key.to_owned(), "no contigs".to_owned(), 0));
     }
     selected.sort_by_key(|entry| std::cmp::Reverse((entry.0.support, entry.0.weight)));
-    let mut all = File::create(&all_path)?;
+    let mut all = BufWriter::new(File::create(&all_path)?);
     for (candidate, seed_count, position) in &selected {
         writeln!(
             all,
@@ -1453,6 +1580,7 @@ fn process_locus(
         )?;
         writeln!(all, "{}", candidate.sequence)?;
     }
+    all.flush()?;
     let (candidate, seed_count, position) = &selected[0];
     let mut best = File::create(&best_path)?;
     writeln!(
@@ -1478,24 +1606,17 @@ fn process_locus(
 }
 
 fn main() -> io::Result<()> {
+    profile::init();
     let args = parse_args();
     fs::create_dir_all(args.output.join("results"))?;
     fs::create_dir_all(args.output.join("contigs_all"))?;
     let started = Instant::now();
     let refs = fasta_files(&args.reference)?;
     let mut results = BTreeMap::new();
-    for (index, (key, path)) in refs.iter().enumerate() {
-        if let Ok((_, count)) = make_ref_dict(
-            path,
-            args.ka.max(args.k_min),
-            args.reference_cache_dir.as_deref(),
-        ) {
-            if let Ok((name, status, value)) =
-                process_locus(&args, key, path, count, index + 1, refs.len())
-            {
-                if status != "skipped" {
-                    results.insert(name, (status, value));
-                }
+    for (key, path) in &refs {
+        if let Ok((name, status, value)) = process_locus(&args, key, path) {
+            if status != "skipped" {
+                results.insert(name, (status, value));
             }
         }
     }
@@ -1503,6 +1624,7 @@ fn main() -> io::Result<()> {
     for (key, (status, value)) in results {
         writeln!(output, "{key},{status},{value},")?;
     }
+    profile::report();
     println!("Time cost: {:?}", started.elapsed());
     Ok(())
 }
@@ -1512,11 +1634,141 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canonical_auto_k_counts_match_explicit_strands() {
+        let read = "AAAACGTCTAGGTGTGCCCCAAAACGTCCGATATCGGTCCACTGGTGGCGATGTCGATAGTACT";
+        let rc = reverse_complement(read);
+        for k in (1..=63).step_by(2) {
+            let mut observed = BTreeMap::new();
+            canonical_windows(read.as_bytes(), k, |key| {
+                *observed.entry(key).or_insert(0u32) += 1;
+            });
+            let mut original = BTreeMap::new();
+            for strand in [read, rc.as_str()] {
+                for bases in strand.as_bytes().windows(k) {
+                    *original.entry(encode(bases).unwrap()).or_insert(0u32) += 1;
+                }
+            }
+            for (key, count) in original {
+                assert_eq!(observed[&key.min(reverse_kmer(key, k))], count);
+            }
+        }
+    }
+
+    #[test]
+    fn support_preserves_omitted_first_window_and_match_span() {
+        let reads = AHashMap::from_iter([("AAA".to_owned(), 2), ("CGT".to_owned(), 5)]);
+        assert_eq!(support_span("AAAT", 3, &reads), (0, 0));
+        assert_eq!(support_span("AAAACGT", 3, &reads), (7, 6));
+        assert_eq!(support_span("AAAAA", 3, &reads), (4, 4));
+    }
+
+    #[test]
+    fn streamed_reference_matches_cold_and_warm_dictionaries() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("tipseek-projection-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        let path = root.join("ref.fa");
+        fs::write(&path, ">one\nTTCGGGACGTTCCNNNTTAA\n>two\nTTAAATTCGGGACG\n")?;
+        let reads = ["TTCGGGACGTTCC".to_owned(), "TTAAATTCG".to_owned()];
+        let run = |dir: Option<&Path>| -> io::Result<_> {
+            let mut graph = make_graph::<u64>(&reads, 5);
+            assert_eq!(project_reference(&mut graph, &path, 5, dir)?, 2);
+            Ok(graph
+                .into_iter()
+                .map(|(key, n)| (key, (n.position, n.reverse, n.ref_depth)))
+                .collect::<BTreeMap<_, _>>())
+        };
+        let direct = run(None)?;
+        assert!(direct.values().any(|v| v.2 > 1));
+        assert_eq!(direct, run(Some(&root))?);
+        assert_eq!(direct, run(Some(&root))?);
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn packed_graph_matches_independent_windows_for_every_supported_k() {
+        let reads = vec![
+            "TGCAAAGTGCATACGGTGATTTGGCAGAGCTAACCTATTTGTCCGCCTACTGACTCTGCTTTGACTGTACTA".to_owned(),
+            "ACGT".repeat(20),
+            "AAAAACAAAAGAAAATAAAA".repeat(4),
+            "T".repeat(65),
+            "ACGT".to_owned(),
+        ];
+        for k in 1..=63 {
+            // Slow oracle: enumerate complete windows on each strand, then
+            // count each destination once per read in ascending numeric order.
+            let mut expected = BTreeMap::new();
+            for read in &reads {
+                let mut per_read = BTreeMap::<u128, u8>::new();
+                for strand in [read.clone(), reverse_complement(read)] {
+                    for window in strand.as_bytes().windows(k + 1) {
+                        let key = encode(&window[1..]).unwrap();
+                        *per_read.entry(key).or_default() |= 1 << base_code(window[0]).unwrap();
+                    }
+                }
+                for (key, mask) in per_read {
+                    let rank = expected.len();
+                    let node = expected.entry(key).or_insert((0u32, rank, 0u8));
+                    node.0 += 1;
+                    node.2 |= mask;
+                }
+            }
+            fn snapshot<K: GraphKey>(graph: Graph<K>) -> BTreeMap<u128, (u32, usize, u8)> {
+                graph
+                    .into_iter()
+                    .map(|(key, n)| (key.into(), (n.depth, n.insertion_order, n.incoming)))
+                    .collect()
+            }
+            assert_eq!(snapshot(make_graph::<u128>(&reads, k)), expected);
+            if k <= 32 {
+                assert_eq!(snapshot(make_graph::<u64>(&reads, k)), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_reference_preserves_strand_order_and_odd_slice_offsets() {
+        let reads = vec![
+            "GACTTATGCA".to_owned(),
+            "CAGTCGTAGTT".to_owned(),
+            "ACA".to_owned(),
+        ];
+        let (actual, len) = make_reads_dict(&reads);
+        let mut expected = AHashMap::new();
+        for read in &reads {
+            let rc = reverse_complement(read);
+            for k in 1..=read.len() {
+                let mut windows = Vec::new();
+                for_each_rc_kmer_rtl(read.as_bytes(), k, 0, |key, i| {
+                    assert_eq!(windows.len(), i);
+                    windows.push(key);
+                });
+                assert_eq!(
+                    windows,
+                    rc.as_bytes()
+                        .windows(k)
+                        .rev()
+                        .map(|s| encode(s).unwrap())
+                        .collect::<Vec<_>>()
+                );
+            }
+            if read.len() >= len {
+                let start = (read.len() - len) / 2;
+                for strand in [read, &rc] {
+                    *expected
+                        .entry(strand[start..start + len].to_owned())
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn ambiguous_read_bases_are_path_boundaries_in_exon_mode() {
         let sequence = "AACGTNNNTTGCA";
         let segments = known_read_segments(sequence);
         assert_eq!(segments, vec!["AACGT", "TTGCA"]);
-        assert!(!observed_edges(&segments, 5).contains(&encode(b"AACGTT").unwrap()));
+        assert!(make_graph::<u64>(&segments, 5).is_empty());
         assert_eq!(known_read_segments("NNNN"), Vec::<String>::new());
         assert_eq!(known_read_segments("acguNta"), vec!["ACGT", "TA"]);
         assert_eq!(
@@ -1528,33 +1780,22 @@ mod tests {
     #[test]
     fn observed_edges_remove_only_unobserved_branches() {
         let k = 5;
-        let raw = vec!["AACGATC".to_owned(), "TCGATTG".to_owned()];
+        let raw = vec!["TAACGATC".to_owned(), "TCGATTG".to_owned()];
         // AACGA -> ACGAT -> CGATC is read-supported. CGATT is
         // also a graph node, but ACGATT was never observed in a read.
-        let edges = observed_edges(&raw, k);
-        assert!(edges.contains(&encode(b"ACGATC").unwrap()));
-        assert!(!edges.contains(&encode(b"ACGATT").unwrap()));
-        assert!(edges.contains(&reverse_kmer(encode(b"ACGATC").unwrap(), k + 1)));
-        let graph: HashMap<_, _> = ["AACGA", "ACGAT", "CGATC", "CGATT"]
-            .into_iter()
-            .map(|s| {
-                (
-                    encode(s.as_bytes()).unwrap(),
-                    KmerInfo {
-                        depth: 3,
-                        position: 0,
-                        reverse: false,
-                        ref_depth: 0,
-                        insertion_order: 0,
-                    },
-                )
-            })
-            .collect();
-        let reads = HashMap::new();
-        let search = || ContigSearch {
+        let make = |reads: &[String]| {
+            let mut graph = make_graph::<u128>(reads, k);
+            graph.retain(|&key, _| {
+                ["AACGA", "ACGAT", "CGATC", "CGATT"].contains(&decode(key, k).as_str())
+            });
+            graph
+        };
+        let graph = make(&raw);
+        let reads = AHashMap::new();
+        let search = |graph| ContigSearch {
             reads: &reads,
             slice_len: 10,
-            graph: &graph,
+            graph,
             seed: encode(b"AACGA").unwrap(),
             k,
             cov_min: 0.0,
@@ -1562,18 +1803,18 @@ mod tests {
             soft: 0,
         };
         assert_eq!(
-            get_unanchored_contig(search(), None).0[0].sequence,
+            get_unanchored_contig(search(&graph), false).0[0].sequence,
             "AACGAT"
         );
         assert_eq!(
-            get_unanchored_contig(search(), Some(&edges)).0[0].sequence,
+            get_unanchored_contig(search(&graph), true).0[0].sequence,
             "AACGATC"
         );
         let mut actual_branch = raw;
         actual_branch.push("AACGATT".into());
-        let edges = observed_edges(&actual_branch, k);
+        let graph = make(&actual_branch);
         assert_eq!(
-            get_unanchored_contig(search(), Some(&edges)).0[0].sequence,
+            get_unanchored_contig(search(&graph), true).0[0].sequence,
             "AACGAT"
         );
     }
@@ -1581,8 +1822,8 @@ mod tests {
     #[test]
     fn unanchored_rescue_does_not_choose_a_branch_or_loop_forever() {
         let raw = vec!["AAACCC".to_owned(), "AAAGGG".to_owned()];
-        let graph = make_graph(&raw, 3, &HashMap::new());
-        let reads = HashMap::new();
+        let graph = make_graph::<u128>(&raw, 3);
+        let reads = AHashMap::new();
         let (paths, _, position) = get_unanchored_contig(
             ContigSearch {
                 reads: &reads,
@@ -1594,11 +1835,11 @@ mod tests {
                 iteration: 100,
                 soft: 0,
             },
-            None,
+            false,
         );
         assert_eq!(position, -2);
         assert_eq!(paths[0].sequence, "AAA");
-        let graph = make_graph(&["ATGATGATG".to_owned()], 3, &HashMap::new());
+        let graph = make_graph::<u128>(&["ATGATGATG".to_owned()], 3);
         let (paths, used, _) = get_unanchored_contig(
             ContigSearch {
                 reads: &reads,
@@ -1610,7 +1851,7 @@ mod tests {
                 iteration: 100,
                 soft: 0,
             },
-            None,
+            false,
         );
         assert!(used.len() <= graph.len());
         assert!(paths[0].sequence.len() <= graph.len() + 3);

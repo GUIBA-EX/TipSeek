@@ -37,6 +37,8 @@ cli/tipseek --assembly-mode exon \
 
 默认注释后端要求 miniprot 0.18 或更高版本；也可指定 `--gene-exon-backend exonerate-rs`，从当前环境 PATH 调用 `exonerate-rs`，此时不需要 miniprot。TipSeek 先将恢复候选写入 `exon_output/gene/`，再将结构结果写入 `exon_output/exon/`。
 
+从 v1.7.1 起，Exon 与 Gene 共用优化后的参考组装器，无需修改命令。可用[组装阶段计时](gene_ZH.md#可选的组装阶段计时)单独查看组装耗时。计时不包含后续的蛋白引导注释。
+
 ## 可选的 miniprot 批处理
 
 ### Linux 预编译包

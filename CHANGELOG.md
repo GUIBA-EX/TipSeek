@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.1 — Faster Gene and Exon assembly
+
+TipSeek 1.7.1 freezes the optimized reference assembler for Gene and Exon workflows. Existing commands use it automatically. Sample scheduling, `-p`, candidate ordering and output formats stay the same. UCE assembly, miniprot annotation and the Standard and Sensitive SCO presets are unchanged.
+
+- The assembler encodes both DNA strands in one pass and stores observed edges in the graph nodes. It uses 64-bit keys for k up to 32 and 128-bit keys for larger k.
+- Automatic k selection shares counts across strands. Without a persistent reference cache, the assembler projects reference evidence directly onto the read graph.
+- Seed lookup and traversal use a shared rank index and observed edges. Read support still requires an exact sequence match.
+- Set `TIPSEEK_ASSEMBLER_PROFILE=1` to report eight stage timings per assembly process on standard error. Leave it unset for normal runs.
+
 ## v1.7.0 — Faster read filtering and optional miniprot batching
 
 - MainFilter now shares a compact read-only index across sample processes for k-mer lengths of 16–32. Existing dictionaries in this range rebuild on first use. Single-sample gene and Exon runs skip a separate index preparation step.
