@@ -39,6 +39,21 @@ The default backend requires miniprot 0.18 or later. Alternatively, select `--ge
 
 Exon and Gene use the same optimized reference assembler introduced in v1.7.1. Existing commands work unchanged. The optional [assembly timings](gene_EN.md#optional-assembly-timings) exclude the subsequent protein-guided annotation step.
 
+## Optional annotation and SCO timings
+
+```bash
+TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
+```
+
+Timings are off by default. Set the corresponding variable to `1` to print three tab-separated fields to standard error. Each line contains `EXON_PROFILE` or `SCO_PROFILE`, a stage name and elapsed seconds. The SCO switch covers both Standard and Sensitive.
+
+- `wall.total` measures annotation or recovery, excluding upstream filtering and assembly. Parallel annotation reports input preparation, family processing, output merging (`wall.merge`), temporary file cleanup and replay manifest creation separately.
+- SCO reports cache validation, candidate and reference loading, whole-library recruitment in Sensitive, reconstruction and output consolidation. Only executed stages appear.
+- `worker.*` sums elapsed time across families for selected operations, including subprocess and file waits. Concurrent work can exceed wall time. Do not add these counters to `wall.*`.
+
+TipSeek moves private GFF3 and raw alignment directories as units and checks individual files when directories overlap. Shared tables retain sample and family order. SCO streams the ordered replay manifest and checks paths, sizes and modification times, including manifests written by v1.7.3.
+
 ## Optional miniprot batching
 
 ### Linux binary package

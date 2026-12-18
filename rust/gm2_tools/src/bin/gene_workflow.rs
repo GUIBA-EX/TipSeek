@@ -31,6 +31,8 @@ mod miniprot_batch;
 mod replay_guard;
 #[path = "../gene_annotation/sco_rebuild.rs"]
 mod sco_rebuild;
+#[path = "../gene_annotation/stage_profile.rs"]
+mod stage_profile;
 
 // Protein intervals are discrete; allow a one-residue rounding margin only
 // when deciding whether a padded reannotation is worth attempting.
@@ -1985,12 +1987,14 @@ fn annotate_with_reads(
             }
             let family_raw = raw_dir.join(&sample).join(&family);
             fs::create_dir_all(&family_raw)?;
+            let audit_time = stage_profile::AUDIT.start();
             let reads = gm2_tools::gene_annotation::reads::PairAudit::load_from(
                 reads_root.as_ref(),
                 &sample,
                 &family,
                 &candidate_map,
             )?;
+            drop(audit_time);
             let protein_screen = gm2_tools::gene_annotation::screen::ProteinScreen::new(
                 protein_sequences.values().map(String::as_str),
             );
@@ -2062,6 +2066,7 @@ fn annotate_with_reads(
                     .min(jobs.len());
                 let batch = &jobs[next_candidate..end];
                 next_candidate = end;
+                let align_time = stage_profile::ALIGN.start();
                 let outputs =
                     if batch.len() <= chunk_size {
                         prepare(batch)?
@@ -2080,6 +2085,8 @@ fn annotate_with_reads(
                             Ok::<_, io::Error>(results)
                         })?
                     };
+                drop(align_time);
+                let _parse_time = stage_profile::PARSE.start();
                 for (&(internal, (candidate, sequence)), output) in batch.iter().zip(outputs) {
                     let Some((result, command_text)) = output else {
                         handled_candidates.insert(candidate.clone());
@@ -2578,6 +2585,7 @@ fn annotate_with_reads(
                             let mut writer = BufWriter::new(File::create(&target_path)?);
                             writeln!(writer, ">{derived_internal}\n{padded_sequence}")?;
                         }
+                        let align_time = stage_profile::ALIGN.start();
                         let (result, command_text) = backend.run(
                             &target_path,
                             &protein_path,
@@ -2585,6 +2593,7 @@ fn annotate_with_reads(
                             max_intron,
                             &family_raw.join(&derived_internal),
                         )?;
+                        drop(align_time);
                         if let Some(audit) = &mut shadow {
                             audit.compare(
                                 &sample,
@@ -2824,6 +2833,7 @@ fn annotate_with_reads(
                 .map(|(_, record)| record)
                 .map(|(id, dna)| (id.clone(), dna.clone()))
                 .collect();
+            let project_time = stage_profile::PROJECT.start();
             let msa = sco_rebuild::alignment(&out, &family, &protein_sequences)?;
             let mut recovered =
                 gm2_tools::gene_annotation::exon_recovery::reconstruct_with_alignment(
@@ -2836,6 +2846,7 @@ fn annotate_with_reads(
                 .map_err(|message| {
                     io::Error::new(io::ErrorKind::InvalidInput, format!("{family}: {message}"))
                 })?;
+            drop(project_time);
             if reference_stops.contains(&(family.clone(), recovered.reference.clone())) {
                 recovered.append_terminal_stop(&built_models);
             }
@@ -2873,6 +2884,7 @@ fn annotate_with_reads(
                     map.positions.len()
                 )?;
             }
+            let _write_time = stage_profile::WRITE.start();
             let mut exon_ids = BTreeMap::new();
             for (model, model_name) in built_models.into_iter().zip(model_names) {
                 let header = format!("{sample}|{family}|{}|{model_name}", model.candidate_id);
@@ -3602,6 +3614,7 @@ fn main() -> io::Result<()> {
             }
         }
     }
+    let _report = stage_profile::Report::start(command);
     match command.as_str() {
         "classify" => classify(
             option_path(&options, "--reference"),
@@ -3728,6 +3741,7 @@ fn main() -> io::Result<()> {
                 .cloned(),
         )
         .and_then(|_| {
+            let _seal = stage_profile::SEAL.start();
             replay_guard::seal(
                 &option_path(&options, "--out"),
                 &option_path(&options, "--input"),

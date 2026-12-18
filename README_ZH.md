@@ -32,12 +32,12 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ### Linux x86_64 预编译版
 
-[v1.7.3 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.3) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
+[v1.7.4 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.4) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.3/TipSeek-v1.7.3-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.3-linux-x86_64.tar.gz
-cd TipSeek-v1.7.3-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.4/TipSeek-v1.7.4-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.4-linux-x86_64.tar.gz
+cd TipSeek-v1.7.4-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -46,7 +46,7 @@ cli/tipseek --version
 安装 Git、Rust 1.87（含 Cargo）、C/C++ 编译器及 zlib 开发包。仓库中的工具链配置已指定 Rust 版本。
 
 ```bash
-git clone --branch v1.7.3 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.4 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -101,6 +101,8 @@ cli/tipseek --assembly-mode exon \
 
 TipSeek 默认将编码区核酸参考翻译为蛋白质。若参考序列含有内含子，可用 `--gene-protein-reference DIR` 提供对应的蛋白质 FASTA。注释结果位于 `exon_out/exon/`。如需重建 SCO，请保留 `exon_out/gene/`、`exon_out/exon/` 及各样本目录下的 `filtered_pe/`。
 
+v1.7.4 加快了 Exon 结果合并，降低了 SCO 读取缓存时的内存占用。两种模式均可使用 v1.7.3 的缓存。设置 `TIPSEEK_EXON_PROFILE=1` 或 `TIPSEEK_SCO_PROFILE=1` 可查看[分阶段耗时](docs/exon_ZH.md#可选的注释与-sco-分阶段计时)。
+
 ### 4. 从 Exon 结果重建 SCO
 
 默认的 **Standard** 模式复用已保存的比对结果和分配给各家族的读段。请在原 Exon 目录之外指定一个尚不存在的输出目录。
@@ -150,7 +152,7 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 
 请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.3) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.3).
+> TipSeek contributors (2026). *TipSeek* (v1.7.4) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.4).
 
 ## 致谢与许可
 

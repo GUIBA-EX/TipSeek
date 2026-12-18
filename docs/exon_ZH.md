@@ -39,6 +39,21 @@ cli/tipseek --assembly-mode exon \
 
 从 v1.7.1 起，Exon 与 Gene 共用优化后的参考组装器，无需修改命令。可用[组装阶段计时](gene_ZH.md#可选的组装阶段计时)单独查看组装耗时。计时不包含后续的蛋白引导注释。
 
+## 可选的注释与 SCO 分阶段计时
+
+```bash
+TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
+```
+
+计时默认关闭。将对应变量设为 `1` 后，程序在标准错误流输出制表符分隔的三列，依次为 `EXON_PROFILE` 或 `SCO_PROFILE`、阶段名和秒数。Sensitive 使用同一个 SCO 开关。
+
+- `wall.total` 是注释或重建组件的实际耗时，排除上游读段过滤和组装。多家族并行注释分别记录任务准备、并行注释、结果合并（`wall.merge`）、临时文件清理和重放清单生成。
+- SCO 分别记录缓存校验、候选和参考加载、Sensitive 整库扫描、重建及结果汇总。仅显示执行过的阶段。
+- `worker.*` 是各家族内操作的累计耗时，包含等待子进程和文件读写的时间。并行运行时可能超过实际耗时，不能与 `wall.*` 相加。
+
+独立家族的 GFF3 和原始比对目录会整体移动。同名目录沿用逐文件冲突检查。共享表格按原样本和家族顺序合并。SCO 流式核对缓存路径、大小和修改时间，兼容 v1.7.3 生成的清单。
+
 ## 可选的 miniprot 批处理
 
 ### Linux 预编译包

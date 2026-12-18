@@ -86,6 +86,7 @@ pub(super) fn recover_with_reads(
     config: ModelConfig,
     reads: ReadInputs<'_>,
 ) -> io::Result<()> {
+    let load_time = stage_profile::LOAD.start();
     let annotation = fs::canonicalize(annotation)?;
     let input = fs::canonicalize(input)?;
     if out.exists() && fs::canonicalize(out)? != annotation {
@@ -250,7 +251,9 @@ pub(super) fn recover_with_reads(
         ));
     }
     fs::create_dir_all(staging.join("sco"))?;
+    drop(load_time);
     if reads.mode == Mode::P3d {
+        let _scan_time = stage_profile::LIBRARY.start();
         let samples = jobs
             .iter()
             .flat_map(|j| j.samples.iter().map(|s| s.sample.as_str()))
@@ -266,6 +269,7 @@ pub(super) fn recover_with_reads(
             workers,
         )?;
     }
+    let rebuild_time = stage_profile::REBUILD.start();
     let rescue_pool = reads.rescue.map(ReadPool::new);
     let audit_pool = if reads.audit == reads.rescue {
         rescue_pool.clone()
@@ -284,6 +288,7 @@ pub(super) fn recover_with_reads(
                         let Some(job) = jobs.get(index) else {
                             break;
                         };
+                        let cache_time = stage_profile::CACHE.start();
                         let mut extra_stops = BTreeSet::new();
                         let proteins: BTreeMap<String, String> = if let Some(path) =
                             proteins.get(&job.family)
@@ -462,6 +467,7 @@ pub(super) fn recover_with_reads(
                             dna.retain(|id, _| allowed.contains(id.as_str()));
                             sample_dna.push(dna);
                         }
+                        drop(cache_time);
                         // Candidate names are sample-local; only selection pools models.
                         let cohort = sample_models.iter().flatten();
                         let requested = fixed.get(&job.family).map(String::as_str).or(requested);
@@ -475,6 +481,7 @@ pub(super) fn recover_with_reads(
                         for ((sample, models), dna) in
                             job.samples.iter().zip(&sample_models).zip(&sample_dna)
                         {
+                            let project_time = stage_profile::PROJECT.start();
                             let mut recovered = exon_recovery::reconstruct_checked(
                                 models,
                                 &proteins,
@@ -485,8 +492,10 @@ pub(super) fn recover_with_reads(
                                 matches!(reads.mode, Mode::P3c | Mode::P3d),
                             )
                             .map_err(invalid)?;
+                            drop(project_time);
                             recovered.reference_selection = selection;
                             if let Some(root) = rescue_pool.as_ref() {
+                                let _rescue_time = stage_profile::RESCUE.start();
                                 let report = gm2_tools::gene_annotation::read_rescue::recover_from(
                                     root,
                                     &sample.sample,
@@ -505,6 +514,7 @@ pub(super) fn recover_with_reads(
                                 )?;
                             }
                             if reads.mode != Mode::P2 {
+                                let _copy_time = stage_profile::COPY.start();
                                 gm2_tools::gene_annotation::copy_path::resolve(&mut recovered);
                                 write_paths(&staging, &sample.sample, &job.family, &recovered)?;
                             }
@@ -512,6 +522,7 @@ pub(super) fn recover_with_reads(
                                 .as_ref()
                                 .filter(|_| matches!(reads.mode, Mode::P3c | Mode::P3d))
                             {
+                                let _extension_time = stage_profile::EXTEND.start();
                                 let pairs = staging
                                     .join("library_pool")
                                     .join(&sample.sample)
@@ -538,6 +549,7 @@ pub(super) fn recover_with_reads(
                             {
                                 recovered.append_terminal_stop(models);
                             }
+                            let output_time = stage_profile::OUTPUT.start();
                             append_fasta(
                                 &family_path,
                                 &format!(
@@ -573,6 +585,7 @@ pub(super) fn recover_with_reads(
                                     map.positions.len()
                                 ));
                             }
+                            drop(output_time);
                             // Separate backbone selection gains from cross-reference gains.
                             let mut direct =
                                 exon_recovery::reconstruct(models, &lengths, Some(&reference))
@@ -618,6 +631,8 @@ pub(super) fn recover_with_reads(
         }
         failure.map_or(Ok(()), Err)
     })?;
+    drop(rebuild_time);
+    let _publication = stage_profile::PUBLISH.start();
     let mut rows = rows.into_inner().unwrap();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     fs::create_dir_all(staging.join("manifest"))?;

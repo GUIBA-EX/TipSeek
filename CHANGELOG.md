@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.4 — Faster Exon output merging and lower SCO memory use
+
+TipSeek 1.7.4 keeps the existing commands, worker allocation, annotation models and SCO presets. Both Standard and Sensitive can reuse v1.7.3 annotation caches.
+
+- Move private GFF3 and raw alignment directories as a unit. When directories overlap, check individual files for conflicts.
+- Buffer shared TSV output, check headers and preserve sample and family order.
+- Stream the SCO cache manifest during creation and validation. Replay checks paths, file sizes and modification times and rejects interrupted manifests.
+- Set `TIPSEEK_EXON_PROFILE=1` or `TIPSEEK_SCO_PROFILE=1` to report stage timings on standard error. Timings are off by default.
+
 ## v1.7.3 — Compact read storage for Gene, Exon and SCO
 
 TipSeek 1.7.3 adds opt-in TSR v1 storage for paired FASTQ. GM2 remains the default. Existing sample scheduling, process allocation, filtering rules and SCO presets stay the same.
