@@ -47,6 +47,7 @@ fn dependencies(
         Ok(())
     }
     for name in [
+        "annotation_store",
         "manifest/backend.tsv",
         "manifest/candidate_manifest.tsv",
         "manifest/derived_proteins",
@@ -99,6 +100,14 @@ fn validate(annotation: &Path, input: &Path) -> io::Result<()> {
         return Err(io::Error::other(
             "incomplete SCO replay manifest; repeat annotation",
         ));
+    }
+    if annotation.join("annotation_store").try_exists()?
+        && (!seal.try_exists()?
+            || ["raw_miniprot", "raw_exonerate", "gff3"]
+                .iter()
+                .any(|dir| annotation.join(dir).exists()))
+    {
+        return Err(io::Error::other("incomplete or mixed TSA cache"));
     }
     let mut saved = if seal.try_exists()? {
         Some(BufReader::new(File::open(seal)?).lines())

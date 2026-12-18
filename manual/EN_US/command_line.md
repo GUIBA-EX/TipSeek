@@ -128,6 +128,13 @@ cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
 
 Export is optional. Use the actual sample directory name. Headers use GM2-style family-local numbers. Keep both `filtered_pe/reads.tsr` and `filtered/reads.keep` for export. SCO detects the read format automatically, so omit `--cleanup-intermediates` if you plan to reconstruct SCOs. Sensitive additionally requires the original paired library.
 
+Full Exon runs can store normalized GFF3 and raw alignments in [TSA archives](../../docs/exon_EN.md). The default `--annotation-storage files` keeps individual files. SCO detects either layout. To export a family, replace geneA with its ID and choose a new destination outside the run.
+
+```bash
+cli/tipseek --assembly-mode exon --annotation-storage tsa -f samples.tsv -r family_references -o exon_tsa -p auto
+cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA_export
+```
+
 ## 3. Subcommands and default workflows
 
 Stage subcommands can be listed in execution order. Standalone workflows such as `mito`, `rad`, `population`, and `te` select their own fixed plans:

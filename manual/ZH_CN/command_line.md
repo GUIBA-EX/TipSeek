@@ -128,6 +128,13 @@ cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
 
 第二条命令按需执行，样本目录名请替换为实际名称。导出使用 GM2 风格的家族内编号，需同时保留 `filtered_pe/reads.tsr` 和 `filtered/reads.keep`。SCO 自动识别存储格式，计划重建 SCO 时请勿使用 `--cleanup-intermediates`。Sensitive 还需原始双端文库。
 
+完整 Exon 工作流可选用 [TSA](../../docs/exon_ZH.md) 压缩标准 GFF3 和原始比对。默认 `--annotation-storage files` 保留独立文件。SCO 自动识别两种格式。导出时用实际家族名替换 geneA，并指定运行目录外的新目录。
+
+```bash
+cli/tipseek --assembly-mode exon --annotation-storage tsa -f samples.tsv -r family_references -o exon_tsa -p auto
+cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA_export
+```
+
 ## 3. 子命令与默认流程
 
 阶段子命令可按执行顺序列出；`mito`、`rad`、`population` 和 `te` 等独立流程会选择自己的固定计划：

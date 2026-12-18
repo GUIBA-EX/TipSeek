@@ -362,6 +362,8 @@ pub(super) fn recover_with_reads(
                             let mut models = Vec::new();
                             let mut skipped = 0;
                             let mut raw_count = 0;
+                            let mut cached =
+                                tsa::Alignments::open(&annotation, &sample.sample, &job.family)?;
                             let mut rejected = 0;
                             for (internal, candidate, length) in &sample.ids {
                                 // Derived padded contigs have no original observed DNA.
@@ -384,33 +386,9 @@ pub(super) fn recover_with_reads(
                                 if sequence.len() != *length {
                                     return Err(invalid("cached DNA length mismatch"));
                                 }
-                                let mini = annotation
-                                    .join("raw_miniprot")
-                                    .join(&sample.sample)
-                                    .join(&job.family)
-                                    .join(format!("{internal}.gff3"));
-                                let exo = annotation
-                                    .join("raw_exonerate")
-                                    .join(&sample.sample)
-                                    .join(&job.family)
-                                    .join(format!("{internal}.vulgar"));
-                                let (backend, raw) = if mini.is_file() {
-                                    (AnnotationBackend::Miniprot(String::new(), None), mini)
-                                } else if exo.is_file() {
-                                    (AnnotationBackend::Exonerate, exo)
-                                } else {
-                                    return Err(invalid(format!(
-                                        "{}/{}: expected alignment cache missing for {internal}",
-                                        sample.sample, job.family
-                                    )));
-                                };
+                                let (backend, raw) = cached.take(&annotation, internal)?;
                                 raw_count += 1;
-                                let report = backend.parse(
-                                    &fs::read_to_string(raw)?,
-                                    internal,
-                                    sequence,
-                                    &proteins,
-                                )?;
+                                let report = backend.parse(&raw, internal, sequence, &proteins)?;
                                 for mut raw in report.models {
                                     if raw.candidate_id != *internal {
                                         return Err(invalid(

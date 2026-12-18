@@ -33,6 +33,8 @@ mod replay_guard;
 mod sco_rebuild;
 #[path = "../gene_annotation/stage_profile.rs"]
 mod stage_profile;
+#[path = "../gene_annotation/tsa.rs"]
+mod tsa;
 
 // Protein intervals are discrete; allow a one-residue rounding margin only
 // when deciding whether a padded reannotation is worth attempting.
@@ -205,7 +207,7 @@ struct Call {
 
 fn usage() -> ! {
     eprintln!(
-        "Usage:\n  gene_workflow classify --reference DIR --contigs DIR --sample NAME --out DIR\n  gene_workflow cohort --reference DIR --out DIR --sample NAME [--sample NAME ...]\n  gene_workflow annotate --input DIR --nucleotide-reference DIR [--protein-reference DIR] --out DIR [--backend miniprot|exonerate-rs] [--miniprot FILE] [--threads N] [--max-intron N] [--minimum-coverage F] [--complete-coverage F] [--flank N] [--fragment-padding N] [--reads-root WORKFLOW_DIR] [--sco-reference ID] [--exonerate-shadow]\n  gene_workflow recover-sco --annotation DIR --input DIR --out DIR [--threads N] [--sco-reference ID] [--sco-backbone-manifest TSV] [--reads-root WORKFLOW_DIR] [--rescue-reads-root WORKFLOW_DIR] [--rescue-panel NUCLEOTIDE_DIR] [--sco-mode standard|sensitive] [--sco-library TSV]\n  gene_workflow resolve --input DIR --out DIR --mafft FILE --iqtree FILE --min-taxa N [--threads N] [--outgroup FILE] [--ufboot N] [--min-aa-length N] [--min-effective-codon-sites N] [--taper-script FILE --julia FILE]"
+        "Usage:\n  gene_workflow classify --reference DIR --contigs DIR --sample NAME --out DIR\n  gene_workflow cohort --reference DIR --out DIR --sample NAME [--sample NAME ...]\n  gene_workflow annotate --input DIR --nucleotide-reference DIR [--protein-reference DIR] --out DIR [--backend miniprot|exonerate-rs] [--miniprot FILE] [--threads N] [--max-intron N] [--minimum-coverage F] [--complete-coverage F] [--flank N] [--fragment-padding N] [--reads-root WORKFLOW_DIR] [--sco-reference ID] [--exonerate-shadow] [--annotation-storage files|tsa]\n  gene_workflow export-annotation --run DIR -o NEW_DIR [--sample NAME] [--family ID] [--type all|gff3|raw]\n  gene_workflow recover-sco --annotation DIR --input DIR --out DIR [--threads N] [--sco-reference ID] [--sco-backbone-manifest TSV] [--reads-root WORKFLOW_DIR] [--rescue-reads-root WORKFLOW_DIR] [--rescue-panel NUCLEOTIDE_DIR] [--sco-mode standard|sensitive] [--sco-library TSV]\n  gene_workflow resolve --input DIR --out DIR --mafft FILE --iqtree FILE --min-taxa N [--threads N] [--outgroup FILE] [--ufboot N] [--min-aa-length N] [--min-effective-codon-sites N] [--taper-script FILE --julia FILE]"
     );
     std::process::exit(2);
 }
@@ -1242,13 +1244,12 @@ fn safe_identifier(value: &str) -> String {
 }
 
 fn write_normalized_gff(
-    path: &Path,
+    writer: &mut impl Write,
     sample: &str,
     family: &str,
     model_name: &str,
     model: &GeneModel,
 ) -> io::Result<()> {
-    let mut writer = BufWriter::new(File::create(path)?);
     let root = safe_identifier(&format!(
         "{sample}.{family}.{}.{}",
         model.candidate_id, model_name
@@ -1652,6 +1653,7 @@ fn annotate(
         shadow_executable,
         None,
         None,
+        false,
     )
 }
 
@@ -1671,6 +1673,7 @@ fn annotate_with_reads(
     shadow_executable: Option<PathBuf>,
     reads_root: Option<ReadPool>,
     sco_reference: Option<String>,
+    compact: bool,
 ) -> io::Result<()> {
     let workers = threads
         .parse::<usize>()
@@ -1748,6 +1751,7 @@ fn annotate_with_reads(
             shadow_executable.as_deref(),
             reads_root.as_ref(),
             sco_reference.as_deref(),
+            compact,
         );
     }
     if out.exists() {
@@ -1756,7 +1760,10 @@ fn annotate_with_reads(
     let manifest_dir = out.join("manifest");
     let models_dir = out.join("models");
     let raw_dir = out.join(backend.raw_name());
-    let gff_dir = out.join("gff3");
+    if !compact {
+        fs::create_dir_all(&raw_dir)?;
+        fs::create_dir_all(out.join("gff3"))?;
+    }
     let cds_dir = out.join("cds");
     let protein_dir = out.join("proteins");
     let exon_dir = out.join("exons");
@@ -1771,8 +1778,6 @@ fn annotate_with_reads(
     for directory in [
         &manifest_dir,
         &models_dir,
-        &raw_dir,
-        &gff_dir,
         &cds_dir,
         &protein_dir,
         &exon_dir,
@@ -1985,8 +1990,12 @@ fn annotate_with_reads(
                 )?;
                 candidate_map.insert(internal, (candidate, record.sequence.clone()));
             }
-            let family_raw = raw_dir.join(&sample).join(&family);
-            fs::create_dir_all(&family_raw)?;
+            let family_raw = if compact {
+                family_work.join("raw")
+            } else {
+                raw_dir.join(&sample).join(&family)
+            };
+            let mut raw_sink = tsa::Sink::new(&out, backend.raw_name(), &sample, &family, compact)?;
             let audit_time = stage_profile::AUDIT.start();
             let reads = gm2_tools::gene_annotation::reads::PairAudit::load_from(
                 reads_root.as_ref(),
@@ -2122,14 +2131,7 @@ fn annotate_with_reads(
                         provenance,
                         "{sample}\t{family}\t{candidate}\t{backend_version}\t{command_text}"
                     )?;
-                    fs::write(
-                        family_raw.join(format!("{internal}.{}", backend.extension())),
-                        &result.stdout,
-                    )?;
-                    fs::write(
-                        family_raw.join(format!("{internal}.stderr.txt")),
-                        &result.stderr,
-                    )?;
+                    raw_sink.raw(&family_raw, internal, backend.extension(), &result)?;
                     if !result.success() {
                         handled_candidates.insert(candidate.clone());
                         write_status_row(
@@ -2615,13 +2617,11 @@ fn annotate_with_reads(
                             provenance,
                             "{sample}\t{family}\t{derived_candidate}\t{backend_version}\t{command_text}"
                         )?;
-                        fs::write(
-                            family_raw.join(format!("{derived_internal}.{}", backend.extension())),
-                            &result.stdout,
-                        )?;
-                        fs::write(
-                            family_raw.join(format!("{derived_internal}.stderr.txt")),
-                            &result.stderr,
+                        raw_sink.raw(
+                            &family_raw,
+                            &derived_internal,
+                            backend.extension(),
+                            &result,
                         )?;
                         if result.success() {
                             let raw_text = String::from_utf8_lossy(&result.stdout);
@@ -2884,7 +2884,14 @@ fn annotate_with_reads(
                     map.positions.len()
                 )?;
             }
+            raw_sink.finish()?;
             let _write_time = stage_profile::WRITE.start();
+            let mut gff = if built_models.is_empty() {
+                None
+            } else {
+                Some(tsa::Sink::new(&out, "gff3", &sample, &family, compact)?)
+            };
+            let mut formatted = Vec::new();
             let mut exon_ids = BTreeMap::new();
             for (model, model_name) in built_models.into_iter().zip(model_names) {
                 let header = format!("{sample}|{family}|{}|{model_name}", model.candidate_id);
@@ -2948,14 +2955,11 @@ fn annotate_with_reads(
                     writeln!(gene_segments, "{sample}\t{family}\t{}\t{model_name}\t{}\tintron\t{}\t{}\t{}\t.\t{}\t{}\t{}\t{}\t{observed}",
                         model.candidate_id, intron.index, intron.interval.start + 1, intron.interval.end, model.strand.as_char(), intron.sequence.len(), intron.donor, intron.acceptor, intron.splice_class.as_str())?;
                 }
-                let model_gff_dir = gff_dir.join(&sample).join(&family);
-                fs::create_dir_all(&model_gff_dir)?;
-                write_normalized_gff(
-                    &model_gff_dir.join(format!("{}.{}.gff3", model.candidate_id, model_name)),
-                    &sample,
-                    &family,
-                    &model_name,
-                    &model,
+                formatted.clear();
+                write_normalized_gff(&mut formatted, &sample, &family, &model_name, &model)?;
+                gff.as_mut().unwrap().write(
+                    &format!("{}.{}.gff3", model.candidate_id, model_name),
+                    &formatted,
                 )?;
                 if model.selected {
                     append_fasta_records(
@@ -3052,6 +3056,9 @@ fn annotate_with_reads(
                         &model.cds,
                     )?;
                 }
+            }
+            if let Some(sink) = gff {
+                sink.finish()?;
             }
         }
     }
@@ -3579,6 +3586,9 @@ fn main() -> io::Result<()> {
     let Some((command, options)) = raw.split_first() else {
         usage()
     };
+    if command == "export-annotation" {
+        return tsa::export(options);
+    }
     if command == "--help" || command == "-h" {
         usage();
     }
@@ -3739,6 +3749,16 @@ fn main() -> io::Result<()> {
                 .get("--sco-reference")
                 .and_then(|v| v.first())
                 .cloned(),
+            match options
+                .get("--annotation-storage")
+                .and_then(|v| v.first())
+                .map(String::as_str)
+                .unwrap_or("files")
+            {
+                "tsa" => true,
+                "files" => false,
+                _ => return Err(io::Error::other("expected --annotation-storage files|tsa")),
+            },
         )
         .and_then(|_| {
             let _seal = stage_profile::SEAL.start();
@@ -4107,6 +4127,7 @@ mod tests {
             None,
             Some(ReadPool::new(root.clone())),
             None,
+            false,
         );
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(marker).unwrap(), "protected");

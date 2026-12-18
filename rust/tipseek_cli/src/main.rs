@@ -89,6 +89,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--memory",
     "--assembly-mode",
     "--read-storage",
+    "--annotation-storage",
     "-kf",
     "-s",
     "--step-size",
@@ -426,6 +427,15 @@ fn parse(args: &[String]) -> Result<Options, String> {
     }
     if assembly_mode == "exon" && !commands.is_empty() {
         return Err("--assembly-mode exon runs the complete exon workflow and cannot be combined with stage commands".into());
+    }
+    if args.iter().any(|x| x == "--annotation-storage")
+        && (assembly_mode != "exon"
+            || !matches!(
+                value(args, &["--annotation-storage"], "files")?.as_str(),
+                "files" | "tsa"
+            ))
+    {
+        return Err("--annotation-storage files|tsa requires --assembly-mode exon".into());
     }
     let tsr = match value(args, &["--read-storage"], "gm2")?.as_str() {
         "gm2" => false,
@@ -5088,6 +5098,8 @@ fn execute_exon_annotation(
         opt.reference.clone(),
         "--out".into(),
         output.display().to_string(),
+        "--annotation-storage".into(),
+        value(raw, &["--annotation-storage"], "files")?,
         "--backend".into(),
         value(raw, &["--gene-exon-backend"], "miniprot")?,
         "--threads".into(),
@@ -7487,7 +7499,7 @@ Default: gene. Gene mode recovers and summarizes family candidates. Exon mode\n 
 derives proteins from nucleotide family references by default, then adds\n               \
 protein-guided structural annotation. --gene-protein-reference optionally\n               \
 overrides matching families with .faa files. UCE mode uses its independent workflow.\n\n\
---read-storage gm2|tsr  Paired Gene and Exon storage (default gm2). TSR uses reads.keep after refilter.\n  export-fastq --sample DIR -o DIR  Export selected TSR reads to a new directory.\n\n\
+--read-storage gm2|tsr  Paired Gene and Exon storage (default gm2). TSR uses reads.keep after refilter.\n  --annotation-storage files|tsa  Exon alignment and GFF3 storage (default files).\n  export-annotation --run DIR -o NEW_DIR [--sample NAME] [--family ID] [--type all|gff3|raw]\n  export-fastq --sample DIR -o DIR  Export selected TSR reads to a new directory.\n\n\
 Parallelism:\n  \
 -p INT|auto  Shared CPU budget. The default is auto, which counts physical\n               \
 cores allowed by affinity/cpuset and caps them by cgroup or scheduler limits.\n               \
@@ -7566,10 +7578,12 @@ fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if matches!(
         args.first().map(String::as_str),
-        Some("sco" | "export-fastq")
+        Some("sco" | "export-fastq" | "export-annotation")
     ) {
         let result = if args[0] == "sco" {
             sco::execute(&args[1..])
+        } else if args[0] == "export-annotation" {
+            components().and_then(|dir| run(&dir, "gene_workflow", &args))
         } else {
             export_fastq(&args[1..])
         };

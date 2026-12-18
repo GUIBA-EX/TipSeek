@@ -39,6 +39,21 @@ cli/tipseek --assembly-mode exon \
 
 从 v1.7.1 起，Exon 与 Gene 共用优化后的参考组装器，无需修改命令。可用[组装阶段计时](gene_ZH.md#可选的组装阶段计时)单独查看组装耗时。计时不包含后续的蛋白引导注释。
 
+## 可选的 TSA 注释存储
+
+在完整 Exon 命令中加入 `--annotation-storage tsa`，可将标准 GFF3、原始比对及后端日志按样本和家族压缩到 `exon/annotation_store/`。默认的 `--annotation-storage files` 仍写出原目录。两种方式都保留独立的模型表、坐标表、CDS 和蛋白文件。读段存储和进程分配不受影响。
+
+Standard 和 Sensitive 自动读取原目录或 TSA，无需先导出。请保留运行目录中的归档、`exon/manifest/replay.tsv`、Gene 结果和读段证据。不要混放两种格式。遇到缺失或损坏的归档时程序会报错。单条记录含路径超过 256 MiB 时请用 files 模式重跑。
+
+```bash
+cli/tipseek export-annotation --run exon_output -o geneA_gff \
+  --sample 1_sample --family geneA --type gff3
+cli/tipseek export-annotation --run exon_output -o raw_export --type raw
+cli/tipseek export-annotation --run exon_output -o full_export
+```
+
+将示例中的样本目录名和家族名替换为实际值。目标须为运行目录外的新目录。可使用完整运行目录或独立注释目录作为输入。省略筛选条件时导出全部标准 GFF3 和原始后端文件，包括日志。完整导出会重新创建大量小文件。
+
 ## 可选的注释与 SCO 分阶段计时
 
 ```bash

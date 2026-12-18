@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.5 — Compact Exon annotation storage with TSA
+
+TipSeek 1.7.5 adds optional TSA storage for Exon runs. Existing commands, worker allocation and SCO presets are unchanged.
+
+- Add `--annotation-storage tsa` to group normalized GFF3, raw alignments and backend logs by sample and family. The default `files` layout remains available for tools that read individual files.
+- Run Standard or Sensitive directly from either layout. Keep the original annotation directory and its replay manifest together.
+- Use `cli/tipseek export-annotation --run exon_output -o new_directory` to restore individual files. Limit the export with `--sample`, `--family` or `--type gff3|raw|all`.
+- Check archive integrity on read and publish an export only after all selected records have been restored.
+
 ## v1.7.4 — Faster Exon output merging and lower SCO memory use
 
 TipSeek 1.7.4 keeps the existing commands, worker allocation, annotation models and SCO presets. Both Standard and Sensitive can reuse v1.7.3 annotation caches.

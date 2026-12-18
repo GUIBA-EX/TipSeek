@@ -290,11 +290,14 @@ dependencies = [
 name = "gm2_tools"
 version = "0.7.0"
 dependencies = [
+ "crc32fast",
  "csv",
  "flate2",
  "libc",
  "png",
+ "tempfile",
  "tipseek_read_store",
+ "zstd",
 ]
 
 [[package]]
@@ -678,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "tipseek_cli"
-version = "1.7.4"
+version = "1.7.5"
 dependencies = [
  "gm2_tools",
  "libc",
@@ -816,7 +819,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "1.7.4"
+version = "1.7.5"
 dependencies = [
  "sha2",
 ]

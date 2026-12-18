@@ -11,3 +11,6 @@ flate2 = "1.0"
 libc = "0.2"
 png = "0.17"
 tipseek_read_store = { path = "../tipseek_read_store" }
+crc32fast = "1"
+zstd = { version = "0.13", default-features = false }
+tempfile = "3"

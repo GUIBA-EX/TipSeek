@@ -41,7 +41,16 @@ fn standalone_backend_uses_path_and_validates_padding_without_miniprot() {
             .arg(&proteins)
             .arg("--out")
             .arg(output)
-            .args(["--threads", threads])
+            .args([
+                "--threads",
+                threads,
+                "--annotation-storage",
+                if output.ends_with("compact") {
+                    "tsa"
+                } else {
+                    "files"
+                },
+            ])
             .output()
             .unwrap()
     };
@@ -67,6 +76,66 @@ fn standalone_backend_uses_path_and_validates_padding_without_miniprot() {
             "{relative}"
         );
     }
+    let compact = root.join("compact");
+    let res = run(&compact, "4");
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let export = root.join("export");
+    let status_path = "raw_exonerate/s/f/TSK000001/status.txt";
+    assert!(Command::new(env!("CARGO_BIN_EXE_gene_workflow"))
+        .args(["export-annotation", "--run"])
+        .arg(&compact)
+        .arg("-o")
+        .arg(&export)
+        .status()
+        .unwrap()
+        .success());
+    for rel in [
+        "raw_exonerate/s/f/TSK000001.vulgar",
+        "raw_exonerate/s/f/TSKPAD001.vulgar",
+        "raw_exonerate/s/f/TSK000001/target.fasta",
+    ] {
+        assert_eq!(
+            fs::read(out.join(rel)).unwrap(),
+            fs::read(export.join(rel)).unwrap()
+        );
+    }
+    assert!(fs::read_to_string(export.join(status_path))
+        .unwrap()
+        .starts_with("ok\nseconds="));
+    let select = |source: &std::path::Path, dest: &str| {
+        Command::new(env!("CARGO_BIN_EXE_gene_workflow"))
+            .args(["export-annotation", "--run"])
+            .arg(source)
+            .args(["--type", "raw", "--family", "f", "--sample", "s", "-o"])
+            .arg(root.join(dest))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    for (source, dest) in [(&compact, "tsa_raw"), (&out, "legacy_raw")] {
+        assert!(select(source, dest));
+        assert!(!root.join(dest).join("gff3").exists());
+        assert!(!select(source, dest));
+        let rel = "raw_exonerate/s/f/TSK000001.vulgar";
+        assert_eq!(
+            fs::read(root.join(dest).join(rel)).unwrap(),
+            fs::read(out.join(rel)).unwrap()
+        );
+    }
+    let archive = compact.join("annotation_store/raw_exonerate/s/f.tsa");
+    let mut damaged = fs::read(&archive).unwrap();
+    damaged.pop();
+    fs::write(&archive, damaged).unwrap();
+    assert!(!select(&compact, "broken"));
+    assert!(!root.join("broken").exists());
+    fs::remove_file(&archive).unwrap();
+    assert!(!select(&compact, "missing"));
+    assert!(!root.join("missing").exists());
     assert!(!out.join("raw_miniprot").exists());
     assert!(fs::read_to_string(out.join("manifest/fragment_groups.tsv"))
         .unwrap()
@@ -262,10 +331,14 @@ fn missed_exons_survive_parallel_cohort_replay_with_aligned_proteins() {
             .arg(&proteins)
             .args(["--sco-reference", "p", "--threads", threads, "--out"])
             .arg(root.join(name))
+            .args([
+                "--annotation-storage",
+                if name == "compact" { "tsa" } else { "files" },
+            ])
             .output()
             .unwrap()
     };
-    for (name, threads) in [("serial", "1"), ("parallel", "4")] {
+    for (name, threads) in [("serial", "1"), ("parallel", "4"), ("compact", "4")] {
         let result = run(name, threads);
         assert!(
             result.status.success(),
@@ -299,7 +372,7 @@ fn missed_exons_survive_parallel_cohort_replay_with_aligned_proteins() {
         "sco_qc/f.tsv",
     ] {
         let content = fs::read(serial.join(rel)).unwrap();
-        for other in ["parallel", "replay"] {
+        for other in ["parallel", "replay", "compact"] {
             assert_eq!(
                 content,
                 fs::read(root.join(other).join(rel)).unwrap(),

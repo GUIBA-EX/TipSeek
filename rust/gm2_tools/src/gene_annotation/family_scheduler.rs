@@ -184,6 +184,7 @@ pub(super) fn annotate(
     shadow: Option<&Path>,
     reads: Option<&ReadPool>,
     sco_reference: Option<&str>,
+    compact: bool,
 ) -> io::Result<()> {
     let prep = stage_profile::INPUT.start();
     let reference_files: BTreeMap<_, _> = sorted_directory_paths(references)?
@@ -298,6 +299,7 @@ pub(super) fn annotate(
                             shadow.map(Path::to_path_buf),
                             reads.cloned(),
                             sco_reference.map(str::to_owned),
+                            compact,
                         );
                         FAMILY_BUDGET.with(|slot| slot.borrow_mut().take());
                         if let Err(error) = result {
@@ -354,6 +356,7 @@ pub(super) fn annotate(
             shadow.map(Path::to_path_buf),
             reads.cloned(),
             sco_reference.map(str::to_owned),
+            compact,
         );
     }
     fs::write(out.join("manifest/execution.tsv"), format!("candidate_workers\tthreads_per_candidate\tfamily_workers\tscheduling\n{workers}\t1\t{workers}\tgeneminer2_family_queue_shared_budget\n"))?;

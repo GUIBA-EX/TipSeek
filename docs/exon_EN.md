@@ -39,6 +39,21 @@ The default backend requires miniprot 0.18 or later. Alternatively, select `--ge
 
 Exon and Gene use the same optimized reference assembler introduced in v1.7.1. Existing commands work unchanged. The optional [assembly timings](gene_EN.md#optional-assembly-timings) exclude the subsequent protein-guided annotation step.
 
+## Optional TSA storage
+
+Add `--annotation-storage tsa` to a full Exon run to compress normalized GFF3, raw alignments and backend logs by sample and family under `exon/annotation_store/`. The default `--annotation-storage files` retains the original directories. Both modes keep the model and coordinate tables, CDS and proteins as ordinary files. Read storage and worker allocation are independent of this setting.
+
+Standard and Sensitive detect either layout without an export. Keep the archives, `exon/manifest/replay.tsv`, Gene results and read evidence together. Do not mix layouts. Missing archives or corrupt records cause an error when read. Use files mode if a single record including its path exceeds 256 MiB.
+
+```bash
+cli/tipseek export-annotation --run exon_output -o geneA_gff \
+  --sample 1_sample --family geneA --type gff3
+cli/tipseek export-annotation --run exon_output -o raw_export --type raw
+cli/tipseek export-annotation --run exon_output -o full_export
+```
+
+Replace the sample directory name and family ID with your own. Use a new destination outside the input run or standalone annotation directory. Without filters the command restores all normalized GFF3 and raw backend files, including logs. A full export recreates the small files.
+
 ## Optional annotation and SCO timings
 
 ```bash
