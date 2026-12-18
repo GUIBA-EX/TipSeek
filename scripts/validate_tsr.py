@@ -53,6 +53,9 @@ def check_downsampling(bins, root):
 
 def check(bins, root):
     # Cargo and installed distributions use different component names.
+    cli = bins / "tipseek"
+    if not cli.is_file():
+        cli = bins / "tipseek-rust"
     components = root / "bin"
     components.mkdir()
     for name in ["MainFilterNew", "main_refilter_new", "gene_workflow",
@@ -80,14 +83,14 @@ def check(bins, root):
     samples = root / "samples.tsv"
     samples.write_text(f"one\t{r1}\t{r2}\ntwo\t{r1}\t{r2}\n")
     for mode in ("gm2", "tsr"):
-        run(bins / "tipseek", "-r", refs, "-f", samples,
+        run(cli, "-r", refs, "-f", samples,
             "-kf", "21", "-p", "2", "-o", root / mode, "--read-storage", mode)
     for sample in ("1_One", "2_Two"):
         gm2, tsr = (root / mode / sample for mode in ("gm2", "tsr"))
         assert (tsr / "filtered_pe/reads.tsr").is_file()
         assert len(files(gm2 / "filtered_pe")) == 24
         assert set(files(tsr / "filtered")) == {"reads.keep"}
-        run(bins / "tipseek", "export-fastq", "--sample", tsr, "-o", tsr / "dump")
+        run(cli, "export-fastq", "--sample", tsr, "-o", tsr / "dump")
         assert len(files(tsr / "dump")) == 12
         assert files(tsr / "dump") == files(gm2 / "filtered")
         for folder in ("results", "contigs_all"):
@@ -140,7 +143,7 @@ def check(bins, root):
     # A mismatched bitmap must never be silently substituted with local FASTQ.
     run(bins / "main_refilter_new", "-qd", root / "raw/filtered_pe", "--export-keep",
         tsr / "filtered/reads.keep", "-o", root / "bad-source", error="does not match")
-    run(bins / "tipseek", "export-fastq", "--sample", tsr, "-o", tsr / "dump", error="empty")
+    run(cli, "export-fastq", "--sample", tsr, "-o", tsr / "dump", error="empty")
     keep = tsr / "filtered/reads.keep"
     original = keep.read_bytes()
     keep.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
@@ -162,7 +165,8 @@ def check(bins, root):
 
 
 if __name__ == "__main__":
-    directory = Path(sys.argv[1] if len(sys.argv) > 1 else "target/release")
+    default = "target/release" if Path("target/release/tipseek").is_file() else "cli/bin"
+    directory = Path(sys.argv[1] if len(sys.argv) > 1 else default)
     with tempfile.TemporaryDirectory() as tmp:
         check(directory.resolve(), Path(tmp))
         check_downsampling(directory.resolve(), Path(tmp))
