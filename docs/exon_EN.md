@@ -358,8 +358,24 @@ Forward and reverse dynamic programming compares the best paths through each alt
 
 **Outputs.** In `sco_copy_qc/<family>.tsv`, `aa_0` is the zero-based codon coordinate. A dot denotes no comparable competition or no selection. `groups_and_codons` lists group IDs, candidate IDs and codons. Compare `proposed_group` with `selected_group` to review abstentions. The margin is a score difference, not a probability. Start counts are capped at 32 and are also zero without a comparable footprint. `nearby_rival` marks local competition. `context_veto` marks a withdrawn call whose footprint did not survive in the composite. In `read_rescue`, paths containing tolerant windows are labelled `tolerant_path`, other supplemental paths `adaptive_path`. Sum `added_nt` because context can overlap. Closely related copies and alleles can remain indistinguishable. If only a competing copy is sampled and the backbone favors it, a supported call can still be wrong.
 
+### Optional Sensitive library cache
+
+When repeating Sensitive with the same libraries and panel, choose a trusted, writable cache directory outside the run and output directories. Persistent caching is off by default. Standard does not use this cache.
+
+```bash
+export TIPSEEK_LIBRARY_CACHE="$PWD/library_cache"
+TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output --mode sensitive \
+  --panel family_reference --library libraries.tsv -p 16 -o sco_sensitive_new
+```
+
+The first run stores compressed, ordered sequence pairs by family in one file per sample. Use a new output directory for each run. Keep the original libraries. The cache omits FASTQ names, qualities and final SCOs. Protect the cached sample sequences as you would the original data.
+
+The cache checks the format version, sample, family list and the canonical paths, sizes and modification times of panel files and ordered mates. Unix checks also include device, inode and change time. A missing or corrupt entry triggers a fresh scan. The compressed stream has a checksum. To avoid rereading whole libraries, input identification relies on filesystem metadata. Choose a new cache directory if your storage can preserve that metadata across content changes. Run `unset TIPSEEK_LIBRARY_CACHE` to disable reuse.
+
+`SCO_LIBRARY_CACHE` counts sample hits, misses and disabled lookups. The hit rate is `hits / (hits + misses)` when the denominator is positive. Timings include indexing, scanning and cache I/O in `wall.library` and subsequent reconstruction in `wall.rebuild`. Projection cache statistics are separate.
+
 ### Additional Sensitive steps
 
 - **Multi-reference checks** groups translated reference IDs, excludes the backbone source and collapses identical projected rows. At least two sources and two thirds of the available votes must agree on an amino acid. Other columns abstain in copy selection and fall back to the backbone for recruitment. A source ID need not represent a distinct species. The protein guide never supplies nucleotides.
-- **Library rescue** scans each library once per replay using a deterministic subset of canonical 19-mers. Shared seeds do not vote. Pairs with evidence for multiple families are discarded. Within a family, exact ordered sequence pairs already in the pool or already accepted are skipped. A library window needs at least one additional start. These reads do not choose between copies.
+- **Library rescue** scans each uncached library once per replay using a deterministic subset of canonical 19-mers. Shared seeds do not vote. Pairs with evidence for multiple families are discarded. Within a family, exact ordered sequence pairs already in the pool or already accepted are skipped. A library window needs at least one additional start. These reads do not choose between copies.
 - Both extra passes use the same pre-extension mask and require at least three distinct starts per retained window. They skip masked conflicts. The library pass cannot overwrite the reference pass. Inspect `sco_copy_qc/` for votes, `sco_extensions/` for provenance and `manifest/library_scan.tsv` for library totals. Count the repeated family totals once and sum only `added_nt` across fragments. Review [validation](development/exon-fragment-validation.md) before interpreting new calls.

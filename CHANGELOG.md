@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.8 — Faster whole-library recruitment for SCO Sensitive
+
+TipSeek 1.7.8 speeds up whole-library recruitment in SCO Sensitive. Worker allocation, the 19-mer sampling rule and cross-family conflict checks are unchanged.
+
+- Reuse FASTQ buffers and batch exact seed lookups. Compatible x86-64 CPUs use AVX2 and BMI2 automatically. Other CPUs retain scalar scanning.
+- To reuse recruited pairs across runs, set `export TIPSEEK_LIBRARY_CACHE="$PWD/library_cache"` before running Sensitive. This optional cache is off by default and independent of the protein projection cache. Standard does not use it.
+- Choose a private, writable directory outside the run. Each compressed file contains ordered sample sequences. Keep the original FASTQ files. Input checks use filesystem metadata. Missing or damaged cache entries trigger a fresh scan.
+- Set `TIPSEEK_SCO_PROFILE=1` to report sample-level hits and misses. Use `unset TIPSEEK_LIBRARY_CACHE` to disable reuse.
+
 ## v1.7.7 — Faster Exon annotation with miniprot Batch V2
 
 TipSeek 1.7.7 automatically detects the bundled Batch V2 helper when Exon uses miniprot 0.18-r281. Install miniprot separately and keep the extracted `cli/` and `optional/` directories together.

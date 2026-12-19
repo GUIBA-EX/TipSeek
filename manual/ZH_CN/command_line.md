@@ -105,6 +105,8 @@ cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
+从 v1.7.8 起，若要使用相同文库和参考面板重复运行 Sensitive，可在首次运行前设置 `export TIPSEEK_LIBRARY_CACHE="$PWD/library_cache"`。默认关闭[整库招募缓存](../../docs/exon_ZH.md#可选的-sensitive-整库招募缓存)。请选择运行目录之外的私有目录。缓存包含样本序列，仍须保留原始读段。用 `TIPSEEK_SCO_PROFILE=1` 查看按样本统计的缓存命中情况。用 `unset TIPSEEK_LIBRARY_CACHE` 关闭缓存。
+
 请先保留 `exon_out/gene/`、`exon_out/exon/` 和各样本的 `filtered_pe/`，完成 SCO 重建再清理中间文件。输出目录须位于原分析目录之外且尚不存在。结果写入 `sco/<家族>.fasta`，缺失或无法裁决的位点保留 N。
 
 Sensitive 使用带表头的制表符分隔文件。每个样本一行，第一列与 `exon_out/gene/samples/` 下的目录名完全一致。读段路径可以是绝对路径，也可以相对表格所在目录。示例中的 `1_Sample` 和文件名需按实际情况替换。

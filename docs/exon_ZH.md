@@ -386,8 +386,24 @@ Standard 和 Sensitive 自动识别 `<run>/<样本>/filtered_pe/reads.tsr`，也
 
 **结果复核**。`sco_copy_qc/<家族>.tsv` 的 `aa_0` 为从 0 开始的密码子坐标，无可比竞争时记为点号。`groups_and_codons` 列出组号、候选和密码子。`proposed_group`、`selected_group` 分别记录路径提议和通过复核的组，点号表示未选择。`margin` 是分差，不能视为概率。`chosen_starts` 和 `rival_starts` 为窗口支持起点数，最多计至 32。没有可比较窗口时两者也会为零。`nearby_rival` 标记相邻竞争证据。`context_veto` 标记最终序列未保留支持窗口而撤回的选择。`read_rescue` 中的 `adaptive_path` 和 `tolerant_path` 标记新增路径，含容错窗口的混合路径归为后者。片段可重叠，用 `added_nt` 统计增量。分组不能区分所有等位变异和旁系同源拷贝，尤其当参考偏向另一拷贝且目标读段缺失时。
 
+### 可选的 Sensitive 整库招募缓存
+
+对相同的文库和参考面板重复运行 Sensitive 时，可以在运行和输出目录之外指定一个可信、可写的缓存目录。默认不创建持久缓存。Standard 不使用此缓存。
+
+```bash
+export TIPSEEK_LIBRARY_CACHE="$PWD/library_cache"
+TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output --mode sensitive \
+  --panel family_reference --library libraries.tsv -p 16 -o sco_sensitive_new
+```
+
+首次运行按样本压缩保存各家族的有序双端序列，再次运行时使用新的输出目录。缓存不包含原始 FASTQ 的名称或质量值，也不保存最终 SCO。请保留原始文库。缓存中含有样本序列，请按原始数据的访问权限管理。
+
+缓存核对格式版本、样本、家族列表、参考文件及有序 R1/R2 的规范路径、大小和修改时间。在 Unix 上还核对设备、inode 和状态变更时间。读取时校验压缩流，条目缺失或损坏时重新扫描。为避免每次重读整库，输入识别依赖文件系统元数据。若存储系统可能在替换内容后保留这些信息，请使用新缓存目录。设置 `unset TIPSEEK_LIBRARY_CACHE` 可关闭缓存。
+
+`SCO_LIBRARY_CACHE` 按样本报告命中、未命中和关闭缓存的数量。命中率为 `hits / (hits + misses)`。分母为零时不计算。分阶段计时中，`wall.library` 包括索引、扫描和缓存读写，`wall.rebuild` 记录后续重建。投影缓存独立统计。
+
 ### Sensitive 的额外步骤
 
 - **多参考校验** 合并同一来源的翻译记录，排除主参考来源，合并完全相同的投影行。每列至少两个来源支持且占有效票数的三分之二才采纳。其余列在拷贝判别时弃权，招募读段时沿用主参考。来源 ID 未必对应独立物种。所有新增碱基均来自样本证据。
-- **整库补回** 每次回放扫描每个文库一次，按固定规则抽取正反链统一编码的 19-mer。跨家族共享种子不投票，指向多个家族的读段对被排除。按家族去除与原读段池或此前入选读段完全相同的有序双端序列。整库补回的窗口至少需要一个新起点，整库读段不参与拷贝裁决。
+- **整库补回** 未命中缓存时扫描每个文库一次，按固定规则抽取正反链统一编码的 19-mer。跨家族共享种子不投票，指向多个家族的读段对被排除。按家族去除与原读段池或此前入选读段完全相同的有序双端序列。整库补回的窗口至少需要一个新起点，整库读段不参与拷贝裁决。
 - 两轮额外补回使用同一份初始缺失掩码。每个保留窗口至少需要三个不同起点，跳过已标记的冲突。整库结果不会覆盖多参考补回。可在 `sco_copy_qc/` 查看投票，在 `sco_extensions/` 查看来源，在 `manifest/library_scan.tsv` 查看整库汇总。家族统计列在各片段重复，仅计一次。跨片段累加使用 `added_nt`。解释新增序列前请参阅[验证记录](development/exon-fragment-validation.md)。

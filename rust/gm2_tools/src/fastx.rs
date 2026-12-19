@@ -266,47 +266,66 @@ impl FastxReader {
     }
 
     fn next_fastq(&mut self) -> io::Result<Option<FastxRecord>> {
-        let header = loop {
-            let Some(line) = self.read_line()? else {
-                return Ok(None);
-            };
-            if !line.is_empty() {
-                break line;
+        let mut record = FastxRecord::default();
+        Ok(self.read_fastq_into(&mut record)?.then_some(record))
+    }
+
+    // Use the same validation for owned records and reusable library buffers.
+    pub(crate) fn read_fastq_into(&mut self, record: &mut FastxRecord) -> io::Result<bool> {
+        debug_assert_eq!(self.format, FastxFormat::Fastq);
+        let mut line = |buf: &mut Vec<u8>| -> io::Result<bool> {
+            buf.clear();
+            let len = self.input.read_until(b'\n', buf)?;
+            while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                buf.pop();
             }
+            Ok(len != 0)
         };
-        if header.first() != Some(&b'@') {
+        loop {
+            if !line(&mut record.header)? {
+                return Ok(false);
+            }
+            if !record.header.is_empty() {
+                break;
+            }
+        }
+        if record.header.first() != Some(&b'@') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "malformed FASTQ record",
             ));
         }
-        let sequence = self.read_line()?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "truncated FASTQ sequence")
-        })?;
-        let plus = self.read_line()?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "truncated FASTQ plus line")
-        })?;
-        if plus.first() != Some(&b'+') {
+        if !line(&mut record.sequence)? {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated FASTQ sequence",
+            ));
+        }
+        if !line(&mut record.plus)? {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated FASTQ plus line",
+            ));
+        }
+        if record.plus.first() != Some(&b'+') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "malformed FASTQ plus line",
             ));
         }
-        let quality = self.read_line()?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "truncated FASTQ quality")
-        })?;
-        if quality.len() != sequence.len() {
+        if !line(&mut record.quality)? {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated FASTQ quality",
+            ));
+        }
+        if record.quality.len() != record.sequence.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "FASTQ sequence and quality lengths differ",
             ));
         }
-        Ok(Some(FastxRecord {
-            header,
-            sequence,
-            plus,
-            quality,
-        }))
+        Ok(true)
     }
 
     fn next_fasta(&mut self) -> io::Result<Option<FastxRecord>> {

@@ -15,7 +15,15 @@ const K: usize = 19;
 const MASK: u64 = (1 << (2 * K)) - 1;
 const AMBIG: u32 = u32::MAX;
 
-fn scan(s: &[u8], mut visit: impl FnMut(u64, usize) -> bool) {
+mod cache;
+
+#[inline]
+fn sample(key: u64, visit: &mut impl FnMut(u64, usize) -> bool) -> bool {
+    let hash = key.wrapping_mul(0x9e3779b97f4a7c15);
+    hash >> 60 != 0 || visit(key, (hash >> 34) as usize)
+}
+
+fn scalar(s: &[u8], visit: &mut impl FnMut(u64, usize) -> bool) -> bool {
     let (mut f, mut r, mut n) = (0u64, 0u64, 0usize);
     for &c in s {
         let x = match c {
@@ -36,13 +44,61 @@ fn scan(s: &[u8], mut visit: impl FnMut(u64, usize) -> bool) {
         if n < K {
             continue;
         }
-        let key = f.min(r);
-        let hash = key.wrapping_mul(0x9e3779b97f4a7c15);
-        if hash >> 60 == 0 && !visit(key, (hash >> 34) as usize) {
-            break;
+        if !sample(f.min(r), visit) {
+            return false;
         }
     }
+    true
 }
+
+// Pack a full block in both orientations. Adjacent blocks overlap by K-1,
+// so shifting out one base visits the same windows in the same order.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi2")]
+unsafe fn packed(mut s: &[u8], visit: &mut impl FnMut(u64, usize) -> bool) {
+    use std::arch::x86_64::*;
+    const STEP: usize = 32 - K + 1;
+    const EVEN: u64 = 0x5555_5555_5555_5555;
+    while s.len() >= 32 {
+        // SAFETY: the loop guard guarantees a full unaligned vector.
+        let v = unsafe { _mm256_loadu_si256(s.as_ptr().cast()) };
+        let a = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b'A' as i8));
+        let c = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b'C' as i8));
+        let g = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b'G' as i8));
+        let t = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b'T' as i8));
+        let gt = _mm256_or_si256(g, t);
+        if _mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(a, c), gt)) != -1 {
+            if !scalar(&s[..32], visit) {
+                return;
+            }
+        } else {
+            let low = _mm256_movemask_epi8(_mm256_or_si256(c, t)) as u32;
+            let high = _mm256_movemask_epi8(gt) as u32;
+            let packed = _pdep_u64(low as u64, EVEN) | _pdep_u64(high as u64, !EVEN);
+            let mut rc = !packed;
+            let mut forward = ((packed >> 1 & EVEN) | ((packed & EVEN) << 1)).reverse_bits();
+            for _ in 0..STEP {
+                if !sample((forward >> (64 - 2 * K)).min(rc & MASK), visit) {
+                    return;
+                }
+                forward <<= 2;
+                rc >>= 2;
+            }
+        }
+        s = &s[STEP..];
+    }
+    scalar(s, visit);
+}
+
+fn scan(s: &[u8], mut visit: impl FnMut(u64, usize) -> bool) {
+    #[cfg(target_arch = "x86_64")]
+    if s.len() >= 32 && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2") {
+        // SAFETY: checked both required features on the executing CPU.
+        return unsafe { packed(s, &mut visit) };
+    }
+    scalar(s, &mut visit);
+}
+
 struct Index {
     words: HashMap<u64, u32>,
     present: Vec<u64>,
@@ -64,53 +120,89 @@ impl Index {
             true
         });
     }
+    fn lookup(&self, keys: &[u64], found: &mut Option<u32>) -> bool {
+        for key in keys {
+            if let Some(&id) = self.words.get(key) {
+                if id != AMBIG {
+                    if found.is_some_and(|x| x != id) {
+                        return false;
+                    }
+                    *found = Some(id);
+                }
+            }
+        }
+        true
+    }
     fn classify(&self, u: &[u8], v: &[u8]) -> Option<usize> {
         let mut found = None;
+        let mut keys = [0; 32];
+        let mut len = 0;
+        let mut consistent = true;
         for seq in [u, v] {
             scan(seq, |k, h| {
                 if self.present[h / 64] & (1 << (h % 64)) != 0 {
-                    if let Some(&id) = self.words.get(&k) {
-                        if id != AMBIG {
-                            if found.is_some_and(|x| x != id) {
-                                found = Some(AMBIG);
-                                return false;
-                            }
-                            found = Some(id);
-                        }
+                    keys[len] = k;
+                    len += 1;
+                    if len == keys.len() {
+                        len = 0;
+                        consistent = self.lookup(&keys, &mut found);
                     }
                 }
-                true
+                consistent
             });
-            if found == Some(AMBIG) {
+            if !consistent {
                 return None;
             }
+        }
+        if !self.lookup(&keys[..len], &mut found) {
+            return None;
         }
         found.map(|i| i as usize)
     }
 }
 
-type Mate = Vec<(Vec<u8>, Vec<u8>)>;
 const BATCH: usize = 1024;
+struct Mate {
+    data: Vec<u8>,
+    bounds: Vec<(usize, usize)>,
+}
+impl Mate {
+    fn len(&self) -> usize {
+        self.bounds.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.bounds.is_empty()
+    }
+    fn records(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        let mut start = 0;
+        self.bounds.iter().map(move |&(mid, end)| {
+            let record = (&self.data[start..mid], &self.data[mid..end]);
+            start = end;
+            record
+        })
+    }
+}
+
 fn batch(reader: &mut FastxReader, mate: u8) -> io::Result<Mate> {
-    let mut v = Vec::with_capacity(BATCH);
-    while v.len() < BATCH {
-        let Some(mut r) = reader.next_record()? else {
-            break;
-        };
-        if let Some(end) = r.header.iter().position(u8::is_ascii_whitespace) {
-            r.header.truncate(end)
-        }
-        if r.header.ends_with(&[b'/', mate]) {
-            r.header.truncate(r.header.len() - 2);
-        }
-        if r.header.len() < 2
+    let mut v = Mate {
+        data: Vec::with_capacity(BATCH * 224),
+        bounds: Vec::with_capacity(BATCH),
+    };
+    let mut r = crate::fastx::FastxRecord::default();
+    while v.len() < BATCH && reader.read_fastq_into(&mut r)? {
+        let name = r.header.split(u8::is_ascii_whitespace).next().unwrap();
+        let name = name.strip_suffix(&[b'/', mate]).unwrap_or(name);
+        if name.len() < 2
             || r.sequence.is_empty()
             || !r.sequence.iter().all(u8::is_ascii_alphabetic)
         {
             return Err(io::Error::other("invalid paired library record"));
         }
         r.sequence.make_ascii_uppercase();
-        v.push((r.header, r.sequence));
+        v.data.extend_from_slice(name);
+        let mid = v.data.len();
+        v.data.extend_from_slice(&r.sequence);
+        v.bounds.push((mid, v.data.len()));
     }
     Ok(v)
 }
@@ -120,31 +212,38 @@ struct Pool {
     pairs: usize,
     assigned: usize,
 }
-type Hits = Vec<(usize, Vec<u8>, Vec<u8>)>;
+#[derive(Default)]
+struct Hits {
+    bytes: Vec<u8>,
+    ends: Vec<(usize, usize)>,
+}
 fn classify(index: &Index, a: Mate, b: Mate) -> io::Result<Hits> {
     if a.len() != b.len() {
         return Err(io::Error::other("library mate counts differ"));
     }
-    let mut hits = Vec::new();
-    for ((x, u), (y, v)) in a.into_iter().zip(b) {
+    let mut hits = Hits::default();
+    for ((x, u), (y, v)) in a.records().zip(b.records()) {
         if x != y {
             return Err(io::Error::other("library mate IDs differ"));
         }
-        if let Some(f) = index.classify(&u, &v) {
-            hits.push((f, u, v));
+        if let Some(f) = index.classify(u, v) {
+            hits.bytes.extend_from_slice(u);
+            hits.bytes.push(b'\t');
+            hits.bytes.extend_from_slice(v);
+            hits.bytes.push(b'\n');
+            hits.ends.push((f, hits.bytes.len()));
         }
     }
     Ok(hits)
 }
 impl Pool {
     fn write(&mut self, dir: &Path, families: &[&str], hits: Hits) -> io::Result<()> {
-        self.assigned += hits.len();
-        for (i, u, v) in hits {
+        self.assigned += hits.ends.len();
+        let mut start = 0;
+        for (i, end) in hits.ends {
             let data = &mut self.buffers[i];
-            data.extend(u);
-            data.push(b'\t');
-            data.extend(v);
-            data.push(b'\n');
+            data.extend_from_slice(&hits.bytes[start..end]);
+            start = end;
             if data.len() >= 16384 {
                 flush(dir, families[i], data)?;
             }
@@ -311,32 +410,100 @@ pub fn prepare(
         return Err(io::Error::other("missing library sample"));
     }
     let families: Vec<_> = panel.keys().map(String::as_str).collect();
-    let mut index = Index::new();
-    for (i, p) in panel.values().enumerate() {
-        for record in read_dna_fasta(p)? {
-            index.insert(i as u32, record.sequence.as_bytes());
-        }
-    }
+    let root = std::env::var_os("TIPSEEK_LIBRARY_CACHE")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
+    let profile = std::env::var_os("TIPSEEK_SCO_PROFILE").as_deref() == Some("1".as_ref());
+    let mut index = None;
+    let mut hits = 0;
+    let total = paths.len();
     let mut report = fs::File::create(out.join("manifest/library_scan.tsv"))?;
     writeln!(report, "sample\tpairs\tassigned_pairs\tindexed_words")?;
     for (sample, mates) in paths {
-        let pool = dispatch(
-            &index,
-            &mates,
-            &families,
-            &out.join("library_pool").join(&sample),
-            workers,
-        )?;
+        let dir = out.join("library_pool").join(&sample);
+        let start = std::time::Instant::now();
+        let mut cache = None;
+        let mut restored = None;
+        if let Some(root) = &root {
+            let entry = cache::Cache::new(root, cache::identity(panel, &sample, &mates)?);
+            match entry.restore(&dir, &families) {
+                Ok(c) => {
+                    restored = Some(c);
+                    hits += 1;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => eprintln!("SCO library cache unusable for {sample}, rescanning: {e}"),
+            }
+            cache = Some(entry);
+        }
+        let loaded = start.elapsed();
+        let counts = if let Some(c) = restored {
+            c
+        } else {
+            if index.is_none() {
+                let mut ix = Index::new();
+                for (i, p) in panel.values().enumerate() {
+                    for record in read_dna_fasta(p)? {
+                        ix.insert(i as u32, record.sequence.as_bytes());
+                    }
+                }
+                index = Some(ix);
+            }
+            let ix = index.as_ref().unwrap();
+            let built = start.elapsed();
+            let pool = dispatch(ix, &mates, &families, &dir, workers)?;
+            let counts = cache::Counts {
+                pairs: pool.pairs,
+                assigned: pool.assigned,
+                words: ix.words.len(),
+            };
+            drop(pool);
+            let scanned = start.elapsed();
+            if let Some(c) = &cache {
+                if !c.matches(&cache::identity(panel, &sample, &mates)?) {
+                    return Err(io::Error::other(
+                        "library inputs changed during recruitment",
+                    ));
+                }
+                if let Err(e) = c.store(&dir, &families, counts) {
+                    eprintln!("Cannot save SCO library cache for {sample}: {e}");
+                }
+            }
+            if profile {
+                eprintln!(
+                    "SCO_LIBRARY_TIMING\t{sample}\tindex={:.6}\tscan={:.6}\tstore={:.6}",
+                    (built - loaded).as_secs_f64(),
+                    (scanned - built).as_secs_f64(),
+                    (start.elapsed() - scanned).as_secs_f64()
+                );
+            }
+            counts
+        };
+        if restored.is_some()
+            && !cache
+                .as_ref()
+                .unwrap()
+                .matches(&cache::identity(panel, &sample, &mates)?)
+        {
+            return Err(io::Error::other(
+                "library inputs changed during cache restore",
+            ));
+        }
         writeln!(
             report,
             "{sample}\t{}\t{}\t{}",
-            pool.pairs,
-            pool.assigned,
-            index.words.len()
+            counts.pairs, counts.assigned, counts.words
         )?;
         eprintln!(
             "SCO library {sample} assigned {} / {} pairs",
-            pool.assigned, pool.pairs
+            counts.assigned, counts.pairs
+        );
+    }
+    if profile {
+        let misses = if root.is_some() { total - hits } else { 0 };
+        eprintln!(
+            "SCO_LIBRARY_CACHE\thits={hits}\tmisses={misses}\tdisabled={}",
+            total - hits - misses
         );
     }
     Ok(())
@@ -403,5 +570,87 @@ mod tests {
             assert!(dispatch(&index, &paths, &["f"], &dir, n).is_err());
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    #[test]
+    fn all_seed_positions_match_scalar_including_ambiguous_blocks() {
+        let mut seed = 123u64;
+        let dna: Vec<_> = (0..480)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                b"ACGT"[(seed >> 62) as usize]
+            })
+            .collect();
+        let check = |s: &[u8]| {
+            let mut expected = Vec::new();
+            scalar(s, &mut |k, h| {
+                expected.push((k, h));
+                true
+            });
+            let mut got = Vec::new();
+            scan(s, |k, h| {
+                got.push((k, h));
+                true
+            });
+            assert_eq!(got, expected);
+            got.clear();
+            scan(s, |k, h| {
+                got.push((k, h));
+                got.len() < 2
+            });
+            assert_eq!(got, &expected[..expected.len().min(2)]);
+        };
+        for i in 0..dna.len() {
+            check(&dna[..i]);
+            let mut variant = dna.clone();
+            variant[i] = b'N';
+            check(&variant);
+        }
+    }
+    #[test]
+    fn batch_boundaries_preserve_order_and_mate_conflicts() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = [temp.path().join("R1"), temp.path().join("R2")];
+        let mut index = Index::new();
+        let mut seq = String::new();
+        let mut seed = 66u64;
+        for _ in 0..3200 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seq.push(b"ACGT"[(seed >> 62) as usize] as char);
+        }
+        index.insert(0, seq.as_bytes());
+        index.insert(1, b"AAAAAAAAAAAAAAAAAAA");
+        assert_eq!(index.classify(seq.as_bytes(), b"AAAAAAAAAAAAAAAAAAA"), None);
+        let mut files = [Vec::new(), Vec::new()];
+        let mut expected = Vec::new();
+        for i in 0..(BATCH * 2 + 3) {
+            let s = &seq[i..i + 150];
+            let t = &seq[i + 12..i + 162];
+            for (j, read) in [s, t].iter().enumerate() {
+                write!(
+                    files[j],
+                    "@read{i}/{} comment\r\n{}\r\n+\r\n{}\r\n",
+                    j + 1,
+                    read.to_lowercase(),
+                    "I".repeat(read.len())
+                )
+                .unwrap();
+            }
+            if index.classify(s.as_bytes(), t.as_bytes()).is_some() {
+                writeln!(expected, "{s}\t{t}").unwrap();
+            }
+        }
+        for i in 0..2 {
+            fs::write(&paths[i], &files[i]).unwrap();
+        }
+        for workers in [1, 4, 16] {
+            let out = temp.path().join(workers.to_string());
+            dispatch(&index, &paths, &["f", "other"], &out, workers).unwrap();
+            assert_eq!(fs::read(out.join("f.pairs")).unwrap(), expected);
+        }
     }
 }
