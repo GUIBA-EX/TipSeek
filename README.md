@@ -32,12 +32,12 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.9 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.9) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
+The [v1.7.10 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.9/TipSeek-v1.7.9-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.9-linux-x86_64.tar.gz
-cd TipSeek-v1.7.9-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.10/TipSeek-v1.7.10-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.10-linux-x86_64.tar.gz
+cd TipSeek-v1.7.10-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -46,7 +46,7 @@ cli/tipseek --version
 For a source build, install Git, Rust 1.87 with Cargo, a C/C++ compiler and the zlib development files. The repository pins the Rust toolchain.
 
 ```bash
-git clone --branch v1.7.9 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.10 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -101,7 +101,7 @@ cli/tipseek --assembly-mode exon \
 
 TipSeek translates coding nucleotide references by default. For references that contain introns, supply matching protein FASTAs with `--gene-protein-reference DIR`. Look in `exon_out/exon/` for annotations. Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` for the next step.
 
-The Linux package automatically enables [miniprot Batch V2](docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually.
+The Linux package automatically enables [miniprot Batch V3](docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually.
 
 SCO automatically shares reference coordinates across samples within a family. To [reuse projections across commands](docs/exon_EN.md#reuse-protein-projections), set `export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"` before running Exon and SCO. The disk cache is off by default.
 
@@ -160,7 +160,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.9) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.9).
+> TipSeek contributors (2026). *TipSeek* (v1.7.10) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10).
 
 ## Acknowledgements and license
 

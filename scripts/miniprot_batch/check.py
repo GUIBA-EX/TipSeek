@@ -15,11 +15,12 @@ def check(stock, batch, root):
     peptide = "".join(rng.choices(list(codons), k=160))
     dna = "".join(codons[x] for x in peptide)
     queries = root / "proteins.faa"
-    queries.write_text(f">full\n{peptide}\n>partial\n{peptide[12:98]}\n")
+    queries.write_text(f">full\n{peptide}\n>partial\n{peptide[12:98]}\n>duplicate\n{peptide}\n>empty_sketch\nXXX\n")
     candidates = [
         "N" * 51, dna, dna.translate(str.maketrans("ACGT", "TGCA"))[::-1],
         dna[:90], dna[:210] + "GT" + "N" * 800 + "AG" + dna[210:],
         dna[:65] + dna[66:], dna + dna, "ACGT" * 32, dna[:19],
+        dna * 8, "N" * 500, dna[:241], "N" + dna[1:],
     ]
     expected = bytearray()
     targets = root / "batch.fa"
@@ -44,10 +45,18 @@ def check(stock, batch, root):
         raise RuntimeError("streaming response differs from independent calls")
     # Reuse a panel for a larger batch, including empty hits after nonempty hits.
     records = targets.read_bytes()
-    repeat = subprocess.run([batch, "50000", "-", queries], input=records * 7,
+    repeat = subprocess.run([batch, "50000", "-", queries], input=records * 12,
                             capture_output=True, check=True)
-    if repeat.stderr or repeat.stdout != expected * 7 + b"##tipseek-batch-end\n":
+    if repeat.stderr or repeat.stdout != expected * 12 + b"##tipseek-batch-end\n":
         raise RuntimeError("state leaked across candidates")
+    # An entirely seedless panel must still emit the stock no-hit records.
+    queries.write_text(">no_seeds\nXXXXXXXXXXXXXXXXXXXX\n")
+    single.write_text(f">empty\n{dna}\n")
+    empty = subprocess.run([stock, "--gff", "-t", "1", single, queries],
+                           capture_output=True, check=True)
+    observed = subprocess.check_output([batch, "50000", single, queries])
+    if observed != b"##tipseek-target empty\n" + empty.stdout:
+        raise RuntimeError("empty panel sketch differs from independent call")
     print(f"{len(candidates)} independent GFF3 outputs match file and stream modes")
 
 

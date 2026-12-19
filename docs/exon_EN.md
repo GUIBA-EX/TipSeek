@@ -87,7 +87,7 @@ TipSeek moves private GFF3 and raw alignment directories as units and checks ind
 
 ### Linux binary package
 
-Install miniprot 0.18-r281 separately. If the package includes Batch V2, TipSeek finds `optional/tipseek-miniprot-batch` relative to the packaged `cli/bin/gene_workflow` executable. Keep these directories together. Without a compatible helper, TipSeek calls miniprot individually.
+Install miniprot 0.18-r281 separately. If the package includes Batch V3 or V2, TipSeek finds `optional/tipseek-miniprot-batch` relative to the packaged `cli/bin/gene_workflow` executable. Keep these directories together. Without a compatible helper, TipSeek calls miniprot individually.
 
 ### Source builds
 
@@ -102,7 +102,7 @@ export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
 
 Use `cli/tipseek` in the Exon command above with the same executable supplied via `--gene-miniprot`. The builder downloads and verifies the pinned v0.18 source. Pass `--archive /path/to/v0.18.tar.gz` to build offline. Include the accompanying `LICENSE.miniprot` when distributing the helper.
 
-Each family worker submits at most 64 candidates. V2 reads candidates from standard input, parses the proteins once per batch and reuses sorted protein seeds, mapping workspace and output buffers. Each candidate keeps a separate index, ranking and GFF3 numbering. The worker budget and `-p` are unchanged. Padded joins and shadow validation retain individual calls. Failed or incomplete batches retry individually. Command records and stderr can differ between modes.
+Building from this source tree produces Batch V3. Each family worker sends up to 128 candidates per batch via standard input. The helper assigns compact IDs to the protein panel’s seed keys and reuses storage for both strands. It rebuilds the target index and ranks hits independently for each candidate, restarting GFF3 numbering each time. TipSeek checks the complete response before parsing individual records. Compatible V2 and explicitly selected V1 helpers retain the 64-candidate limit. The worker budget and `-p` are unchanged. Padded joins and shadow validation retain individual calls. Failed or incomplete batches retry individually. Command records and stderr can differ between modes.
 
 Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching. An explicit path takes precedence and can also select a compatible V1 file-based helper. An invalid override selects individual calls. Use `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
 

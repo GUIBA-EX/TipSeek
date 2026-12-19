@@ -1,13 +1,18 @@
 //! Cheap protein screen exclusively for newly rescued, nucleotide-unanchored
 //! graph components. A 10-aa ungapped window with >=8 matches is sufficient.
 //! This is candidate screening, never model acceptance.
-use super::{reverse_complement, translate_cds};
-use std::collections::HashMap;
+use super::{fast_codon, reverse_complement};
 
 pub struct ProteinScreen<'a> {
     proteins: Vec<&'a [u8]>,
-    seeds: HashMap<[u8; 3], Vec<(usize, usize)>>,
+    seeds: Vec<Vec<(usize, usize)>>,
 }
+// The low five bits are distinct for A-Z. Verify the actual triplet
+// after probing so nonstandard letters cannot introduce a false match.
+fn bucket(seed: &[u8]) -> usize {
+    ((seed[0] as usize & 31) << 10) | ((seed[1] as usize & 31) << 5) | (seed[2] as usize & 31)
+}
+
 fn informative(window: &[u8]) -> bool {
     !window.contains(&b'X')
         && !window.contains(&b'*')
@@ -20,21 +25,12 @@ fn informative(window: &[u8]) -> bool {
 impl<'a> ProteinScreen<'a> {
     pub fn new(proteins: impl Iterator<Item = &'a str>) -> Self {
         let proteins: Vec<_> = proteins.map(str::as_bytes).collect();
-        let mut seeds: HashMap<_, Vec<_>> = HashMap::new();
+        let mut seeds = vec![Vec::new(); 1 << 15];
         for (id, protein) in proteins.iter().enumerate() {
-            let mut informative_starts = vec![false; protein.len()];
-            for (start, window) in protein.windows(10).enumerate() {
-                if informative(window) {
-                    informative_starts[start..start + 8].fill(true);
-                }
-            }
+            // Also index triplets outside informative 10-aa windows:
+            // exact short anchors can occur on 8- or 9-aa references.
             for (pos, seed) in protein.windows(3).enumerate() {
-                if informative_starts[pos] {
-                    seeds
-                        .entry([seed[0], seed[1], seed[2]])
-                        .or_default()
-                        .push((id, pos));
-                }
+                seeds[bucket(seed)].push((id, pos));
             }
         }
         Self { proteins, seeds }
@@ -43,33 +39,32 @@ impl<'a> ProteinScreen<'a> {
         if target.len() < 10 {
             return false;
         }
-        let mut previous = HashMap::new();
         for (pos, seed) in target.windows(3).enumerate() {
-            if let Some(hits) = self.seeds.get(&[seed[0], seed[1], seed[2]]) {
-                for &(id, qpos) in hits {
-                    let diagonal = qpos as isize - pos as isize;
-                    if let Some(last) = previous.insert((id, diagonal), pos) {
-                        if pos == last || pos - last > 7 {
-                            continue;
-                        }
-                        for start in pos.saturating_sub(7)..=last.min(target.len() - 10) {
-                            let query_start = start as isize + diagonal;
-                            if query_start < 0 {
-                                continue;
-                            }
-                            let query_start = query_start as usize;
-                            let Some(query) = self.proteins[id].get(query_start..query_start + 10)
-                            else {
-                                continue;
-                            };
-                            let window = &target[start..start + 10];
-                            if !informative(window) || !informative(query) {
-                                continue;
-                            }
-                            if window.iter().zip(query).filter(|(a, b)| a == b).count() >= 8 {
-                                return true;
-                            }
-                        }
+            for &(id, qpos) in &self.seeds[bucket(seed)] {
+                let protein = self.proteins[id];
+                if &protein[qpos..qpos + 3] != seed {
+                    continue;
+                }
+                // Only the previous seven positions on this diagonal can
+                // share a ten-residue window. A passing window is informative,
+                // so all of its triplets would have been indexed.
+                let Some(delta) = (1..=7.min(pos).min(qpos))
+                    .find(|&d| target[pos - d..pos - d + 3] == protein[qpos - d..qpos - d + 3])
+                else {
+                    continue;
+                };
+                for back in delta..=7.min(pos).min(qpos) {
+                    let Some(query) = protein.get(qpos - back..qpos - back + 10) else {
+                        continue;
+                    };
+                    let Some(window) = target.get(pos - back..pos - back + 10) else {
+                        continue;
+                    };
+                    if window.iter().zip(query).filter(|(a, b)| a == b).count() >= 8
+                        && informative(window)
+                        && informative(query)
+                    {
+                        return true;
                     }
                 }
             }
@@ -89,67 +84,102 @@ impl<'a> ProteinScreen<'a> {
         }
         let reverse = reverse_complement(dna);
         let mut orientation = None;
-        let mut found = false;
+        // A short candidate has at most 19 translated residues per frame.
+        let mut translated = [0; 19];
+        let mut diagonals = std::collections::HashMap::new();
         for (strand, oriented) in [dna, reverse.as_str()].into_iter().enumerate() {
             for frame in 0..3 {
-                let length = (oriented.len() - frame) / 3 * 3;
-                let Ok(translated) = translate_cds(&oriented[frame..frame + length]) else {
-                    continue;
-                };
-                for protein in &self.proteins {
-                    let mut diagonal = None;
-                    for (start, word) in translated.as_bytes().windows(8).enumerate() {
-                        if !word.iter().all(|b| b"ACDEFGHIKLMNPQRSTVWY".contains(b))
-                            || word
-                                .iter()
-                                .fold(0u32, |mask, b| mask | (1 << (b - b'A')))
-                                .count_ones()
-                                < 5
-                        {
+                let codons = oriented.as_bytes()[frame..].chunks_exact(3);
+                let aa = &mut translated[..codons.len()];
+                for (residue, codon) in aa.iter_mut().zip(codons) {
+                    *residue = fast_codon(codon);
+                }
+                diagonals.clear();
+                for (start, word) in aa.windows(8).enumerate() {
+                    if !super::local_exons::informative(word) {
+                        continue;
+                    }
+                    for &(id, qpos) in &self.seeds[bucket(word)] {
+                        if self.proteins[id].get(qpos..qpos + 8) != Some(word) {
                             continue;
                         }
-                        for (qpos, target) in protein.windows(8).enumerate() {
-                            if word != target {
-                                continue;
-                            }
-                            let d = qpos as isize - start as isize;
-                            if diagonal.is_some_and(|old| old != d)
-                                || orientation.is_some_and(|old| old != (strand, frame))
-                            {
-                                return false;
-                            }
-                            diagonal = Some(d);
-                            orientation = Some((strand, frame));
-                            found = true;
+                        let d = qpos as isize - start as isize;
+                        if diagonals.insert(id, d).is_some_and(|old| old != d)
+                            || orientation.is_some_and(|old| old != (strand, frame))
+                        {
+                            return false;
                         }
+                        orientation = Some((strand, frame));
                     }
                 }
             }
         }
-        found
+        orientation.is_some()
     }
 
     pub fn supports(&self, dna: &str) -> bool {
-        let reverse = reverse_complement(dna);
-        for oriented in [dna, reverse.as_str()] {
-            for frame in 0..3 {
-                let length = oriented.len().saturating_sub(frame) / 3 * 3;
-                if length < 30 {
-                    continue;
-                }
-                if let Ok(protein) = translate_cds(&oriented[frame..frame + length]) {
-                    if self.protein_supported(protein.as_bytes()) {
-                        return true;
-                    }
-                }
-            }
+        if dna.len() < 30 {
+            return false;
         }
-        false
+        let mut aa = Vec::with_capacity(dna.len() / 3);
+        let mut scan = |strand: &[u8]| {
+            (0..3).any(|frame| {
+                aa.clear();
+                aa.extend(strand[frame..].chunks_exact(3).map(fast_codon));
+                self.protein_supported(&aa)
+            })
+        };
+        scan(dna.as_bytes()) || scan(reverse_complement(dna).as_bytes())
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_screen_matches_exhaustive_windows() {
+        let proteins = [
+            "GGMAWLFNQRYD*ACDEFGHIKL",
+            "GGMALWQRSNDE",
+            "MALWQRSNDE",
+            "AAAAACCCCDDDD",
+        ];
+        let index = ProteinScreen::new(proteins.into_iter());
+        for source in proteins {
+            for a in 0..source.len() {
+                for b in a..source.len() {
+                    let mut target = source.as_bytes().to_vec();
+                    target[a] = b'X';
+                    target[b] = b'T';
+                    let expected = target.windows(10).any(|w| {
+                        informative(w)
+                            && proteins.iter().any(|p| {
+                                p.as_bytes().windows(10).any(|q| {
+                                    informative(q)
+                                        && q.iter().zip(w).filter(|(x, y)| x == y).count() >= 8
+                                })
+                            })
+                    });
+                    assert_eq!(
+                        index.protein_supported(&target),
+                        expected,
+                        "{source} {a} {b}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_anchors_can_use_different_offsets_in_different_references() {
+        let dna = "TAAATGAAAGCTTGGGATGTTTTTCCTTAA";
+        let screen = ProteinScreen::new(["MKAWDVFP", "XMKAWDVFPX"].into_iter());
+        assert!(screen.supports_short_exact(dna));
+        assert!(!screen.supports_short_exact(&dna[..29]));
+        assert!(!screen.supports_short_exact(&dna.repeat(2)));
+        let conflict = ProteinScreen::new(["MKAWDVFP", "MKAWDVFPMKAWDVFP"].into_iter());
+        assert!(!conflict.supports_short_exact(dna));
+    }
+
     #[test]
     fn short_screen_requires_exact_unique_anchor_and_independent_full_coverage() {
         let dna = "TAAATGAAAGCTTGGGATGTTTTTCCTTAA";

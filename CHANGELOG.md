@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.7.10 — Faster Exon annotation with miniprot Batch V3
+
+TipSeek v1.7.10 automatically uses the bundled miniprot Batch V3 helper for Exon annotation with miniprot 0.18-r281. Existing commands and worker allocation remain unchanged.
+
+- Each worker submits up to 128 candidates per batch. The helper reuses buffers for both strands and assigns compact IDs to protein seeds. Each candidate retains independent scoring, ranking and GFF3 numbering.
+- Protein screening uses indexed triplets and checks the complete peptide window. TipSeek validates each batch response before reading individual records from a shared buffer.
+- V2 and explicitly selected V1 helpers retain the 64-candidate limit. Failed or incomplete batches retry individually. Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching.
+
 ## v1.7.9 — Faster SCO reconstruction with Read Rescue V2
 
 Read Rescue V2 runs automatically in Standard and Sensitive. Existing commands, worker allocation and biological decision rules are unchanged.

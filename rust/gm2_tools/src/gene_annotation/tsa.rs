@@ -129,7 +129,7 @@ impl Sink {
         ext: &str,
         result: &AnnotationOutput,
     ) -> io::Result<()> {
-        self.write(&format!("{id}.{ext}"), &result.stdout)?;
+        self.write(&format!("{id}.{ext}"), result.stdout())?;
         self.write(&format!("{id}.stderr.txt"), &result.stderr)?;
         if self.archive.is_some() && ext == "vulgar" {
             let dir = work.join(id);

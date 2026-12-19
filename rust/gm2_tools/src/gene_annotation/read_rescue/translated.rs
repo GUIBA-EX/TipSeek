@@ -1,31 +1,8 @@
 //! Scratch for a single read or a bounded, in-order replay of one family's
 //! paired reads. Only sequence-derived data can cross the copy-resolution step.
 use super::WIDTH;
-use crate::gene_annotation::{codon_base, complement, GENETIC_CODE};
+use crate::gene_annotation::{complement, fast_codon};
 use std::io;
-
-// Encode three bases with no per-base branch in the six-frame loop.
-// The fifth digit stands for every ambiguous base and always translates to X.
-static BASE: [usize; 256] = {
-    let mut map = [4; 256];
-    let mut i = 0;
-    while i < map.len() {
-        if let Some(code) = codon_base(i as u8) {
-            map[i] = code;
-        }
-        i += 1;
-    }
-    map
-};
-static AMINO: [u8; 125] = {
-    let mut map = [b'X'; 125];
-    let mut i = 0;
-    while i < GENETIC_CODE.len() {
-        map[(i / 16) * 25 + (i / 4 % 4) * 5 + i % 4] = GENETIC_CODE[i];
-        i += 1;
-    }
-    map
-};
 
 #[derive(Clone, Copy)]
 pub(super) struct Read<'a> {
@@ -82,10 +59,7 @@ impl Buffer {
             for strand in strands.chunks_exact(dna.len()) {
                 for frame in 0..3 {
                     for codon in strand[frame..].chunks_exact(3) {
-                        let key = BASE[codon[0] as usize] * 25
-                            + BASE[codon[1] as usize] * 5
-                            + BASE[codon[2] as usize];
-                        *out.next().unwrap() = AMINO[key];
+                        *out.next().unwrap() = fast_codon(codon);
                     }
                 }
             }

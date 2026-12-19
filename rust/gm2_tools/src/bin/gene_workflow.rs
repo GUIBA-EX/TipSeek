@@ -1440,11 +1440,15 @@ impl From<String> for AnnotationBackend {
     }
 }
 struct AnnotationOutput {
-    stdout: Vec<u8>,
+    stdout: std::sync::Arc<Vec<u8>>,
+    range: std::ops::Range<usize>,
     stderr: Vec<u8>,
     ok: bool,
 }
 impl AnnotationOutput {
+    fn stdout(&self) -> &[u8] {
+        &self.stdout[self.range.clone()]
+    }
     fn success(&self) -> bool {
         self.ok
     }
@@ -1530,7 +1534,8 @@ impl AnnotationBackend {
             return Ok((
                 AnnotationOutput {
                     ok: output.status.success(),
-                    stdout: output.stdout,
+                    range: 0..output.stdout.len(),
+                    stdout: output.stdout.into(),
                     stderr: output.stderr,
                 },
                 command,
@@ -1552,10 +1557,12 @@ impl AnnotationBackend {
             directory,
             std::time::Duration::from_secs(60),
         )?;
+        let stdout = fs::read(directory.join("stdout.txt"))?;
         Ok((
             AnnotationOutput {
                 ok: status == "ok",
-                stdout: fs::read(directory.join("stdout.txt"))?,
+                range: 0..stdout.len(),
+                stdout: stdout.into(),
                 stderr: fs::read(directory.join("stderr.txt"))?,
             },
             format!("exonerate-rs {}", args.join(" ")),
@@ -2061,11 +2068,7 @@ fn annotate_with_reads(
                 };
             // Same family workers and concurrency budget. Only the number
             // of independent targets submitted per process changes.
-            let chunk_size = if helper.is_some() {
-                miniprot_batch::LIMIT
-            } else {
-                1
-            };
+            let chunk_size = helper.map_or(1, |driver| driver.limit);
             let mut next_candidate = 0;
             while next_candidate < jobs.len() {
                 let end = (next_candidate
@@ -2121,7 +2124,7 @@ fn annotate_with_reads(
                             &protein_sequences,
                             config,
                             max_intron,
-                            &String::from_utf8_lossy(&result.stdout),
+                            &String::from_utf8_lossy(result.stdout()),
                             result.success(),
                         )?;
                     }
@@ -2150,7 +2153,7 @@ fn annotate_with_reads(
                         continue;
                     }
                     searched.insert(candidate.clone());
-                    let raw_text = String::from_utf8_lossy(&result.stdout);
+                    let raw_text = String::from_utf8_lossy(result.stdout());
                     let report =
                         backend.parse(&raw_text, internal, sequence, &protein_sequences)?;
                     for warning in &report.warnings {
@@ -2607,7 +2610,7 @@ fn annotate_with_reads(
                                 &protein_sequences,
                                 config,
                                 max_intron,
-                                &String::from_utf8_lossy(&result.stdout),
+                                &String::from_utf8_lossy(result.stdout()),
                                 result.success(),
                             )?;
                         }
@@ -2622,7 +2625,7 @@ fn annotate_with_reads(
                             &result,
                         )?;
                         if result.success() {
-                            let raw_text = String::from_utf8_lossy(&result.stdout);
+                            let raw_text = String::from_utf8_lossy(result.stdout());
                             let report = backend.parse(
                                 &raw_text,
                                 &derived_internal,

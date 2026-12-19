@@ -1,7 +1,8 @@
 //! Optional miniprot 0.18 driver. Group process launches, never ranking domains.
 use super::*;
 
-pub(super) const LIMIT: usize = 64;
+const LEGACY_LIMIT: usize = 64;
+const V3_LIMIT: usize = 128;
 
 #[derive(Clone, Debug)]
 pub(super) struct Config {
@@ -13,6 +14,7 @@ pub(super) struct Config {
 pub(super) struct Helper {
     path: PathBuf,
     stream: bool,
+    pub(super) limit: usize,
 }
 
 // Never search the current working directory or PATH for an implicit helper.
@@ -49,10 +51,20 @@ fn discover(
         .filter(|o| o.status.success())
         .map(|o| o.stdout.as_slice())
     {
-        Some(b"tipseek-batch-v2 0.18-r281\n") => Some(Helper { path, stream: true }),
+        Some(b"tipseek-batch-v3 0.18-r281\n") => Some(Helper {
+            path,
+            stream: true,
+            limit: V3_LIMIT,
+        }),
+        Some(b"tipseek-batch-v2 0.18-r281\n") => Some(Helper {
+            path,
+            stream: true,
+            limit: LEGACY_LIMIT,
+        }),
         Some(b"tipseek-batch-v1 0.18-r281\n") if explicit => Some(Helper {
             path,
             stream: false,
+            limit: LEGACY_LIMIT,
         }),
         _ => {
             eprintln!("Incompatible miniprot batch helper. Using individual calls.");
@@ -72,7 +84,7 @@ impl Config {
     }
 }
 
-fn split(bytes: &[u8], targets: &[(&str, &str)]) -> io::Result<Vec<Vec<u8>>> {
+fn split(bytes: &[u8], targets: &[(&str, &str)]) -> io::Result<Vec<std::ops::Range<usize>>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -93,7 +105,9 @@ fn split(bytes: &[u8], targets: &[(&str, &str)]) -> io::Result<Vec<Vec<u8>>> {
         if name != id || !gff.starts_with("##gff-version 3\n") || !gff.ends_with('\n') {
             return Err(invalid());
         }
-        records.push(gff.as_bytes().to_vec());
+        // Both slices point into the same validated stdout allocation.
+        let begin = gff.as_ptr() as usize - bytes.as_ptr() as usize;
+        records.push(begin..begin + gff.len());
     }
     if blocks.next().is_some() {
         return Err(invalid());
@@ -124,7 +138,7 @@ pub(super) fn run(
     let mut command = Command::new(&helper.path);
     command.arg(max_intron.to_string()).arg(&path).arg(proteins);
     let result = if helper.stream {
-        // V2 consumes all input before emitting output. Close stdin even on
+        // V2/V3 consume all input before emitting output. Close stdin even on
         // failure and always reap the child before attempting stock miniprot.
         let mut child = command
             .stdin(Stdio::piped())
@@ -161,17 +175,23 @@ pub(super) fn run(
             .stdout
             .strip_suffix(b"##tipseek-batch-end\n")
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "truncated miniprot V2 response")
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated miniprot batch response",
+                )
             })?
     } else {
         &result.stdout
     };
-    Ok(split(data, targets)?
+    let ranges = split(data, targets)?;
+    let shared = std::sync::Arc::new(result.stdout);
+    Ok(ranges
         .into_iter()
-        .map(|stdout| {
+        .map(|range| {
             (
                 AnnotationOutput {
-                    stdout,
+                    stdout: shared.clone(),
+                    range,
                     stderr: Vec::new(),
                     ok: true,
                 },
@@ -186,7 +206,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     #[test]
-    fn packaged_v2_stream_and_v1_override() {
+    fn packaged_v3_and_v2_stream_and_v1_override() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -199,8 +219,10 @@ mod tests {
         };
         let pick = |setting| discover("0.18-r281", setting, Some(&exe));
         assert!(pick(None).is_none());
+        install("v2", "exit 1");
+        assert_eq!(pick(None).unwrap().limit, LEGACY_LIMIT);
         install(
-            "v2",
+            "v3",
             r#"test "$2" = -
 test "$(cat)" = ">A
 ACGT"
@@ -211,8 +233,9 @@ printf '##tipseek-target A\n##gff-version 3\n##tipseek-batch-end\n'"#,
         assert!(pick(Some("".into())).is_none());
         assert!(pick(Some(root.join("missing").into())).is_none());
         let driver = pick(None).unwrap();
+        assert_eq!(driver.limit, V3_LIMIT);
         let invoke = |helper| run(helper, root, &root.join("p.faa"), 50000, &[("A", "ACGT")]);
-        assert_eq!(invoke(&driver).unwrap()[0].0.stdout, b"##gff-version 3\n");
+        assert_eq!(invoke(&driver).unwrap()[0].0.stdout(), b"##gff-version 3\n");
         install(
             "v2",
             r#"cat >/dev/null
@@ -233,8 +256,8 @@ printf '##tipseek-target A\n##gff-version 3\n'"#,
     fn batch_responses_preserve_empty_hits_and_reject_missing_or_reordered_records() {
         let data=b"##tipseek-target A\n##gff-version 3\n##tipseek-target B\n##gff-version 3\nB\tminiprot\n";
         let records = split(data, &[("A", ""), ("B", "")]).unwrap();
-        assert_eq!(records[0], b"##gff-version 3\n");
-        assert_eq!(records[1], b"##gff-version 3\nB\tminiprot\n");
+        assert_eq!(&data[records[0].clone()], b"##gff-version 3\n");
+        assert_eq!(&data[records[1].clone()], b"##gff-version 3\nB\tminiprot\n");
         assert!(split(data, &[("B", ""), ("A", "")]).is_err());
         assert!(split(data, &[("A", "")]).is_err());
         assert!(split(data, &[("A", ""), ("B", ""), ("C", "")]).is_err());

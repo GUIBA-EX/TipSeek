@@ -534,6 +534,34 @@ const fn codon_base(value: u8) -> Option<usize> {
 }
 const GENETIC_CODE: &[u8; 64] = b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
 
+// Encode three bases with no per-base branch in the six-frame loop.
+// The fifth digit stands for every ambiguous base and always translates to X.
+static BASE: [usize; 256] = {
+    let mut map = [4; 256];
+    let mut i = 0;
+    while i < map.len() {
+        if let Some(code) = codon_base(i as u8) {
+            map[i] = code;
+        }
+        i += 1;
+    }
+    map
+};
+static AMINO: [u8; 125] = {
+    let mut map = [b'X'; 125];
+    let mut i = 0;
+    while i < GENETIC_CODE.len() {
+        map[(i / 16) * 25 + (i / 4 % 4) * 5 + i % 4] = GENETIC_CODE[i];
+        i += 1;
+    }
+    map
+};
+
+#[inline]
+fn fast_codon(codon: &[u8]) -> u8 {
+    AMINO[BASE[codon[0] as usize] * 25 + BASE[codon[1] as usize] * 5 + BASE[codon[2] as usize]]
+}
+
 fn codon_aa(codon: &[u8]) -> char {
     let (Some(a), Some(b), Some(c)) = (
         codon_base(codon[0]),

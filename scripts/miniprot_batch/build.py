@@ -60,13 +60,8 @@ def build(archive, output):
     src = archive.parent / "miniprot-0.18"
     mapper = src / "map.c"
     text = mapper.read_text()
-    # The stock indexer stays in the archive but is never used by batch.c.
-    # Replace only the mapper's six reads of the dense prefix table.
-    for key in ("a[i]>>32", "sd.a[i]>>32"):
-        for expr in (key, f"({key}) + 1"):
-            text = text.replace(f"mi->ki[{expr}]", f"ts_rank(mi, {expr})")
-    if "->ki" in text or text.count("ts_rank(") != 6:
-        raise ValueError("unexpected miniprot mapper layout")
+    # V3 supplies the stock dense prefix interface over the ordered subset
+    # of keys present in the protein panel. Do not alter the occurrence loops.
     text = prepare_batch(text)
     nt = src / "ntseq.c"
     nt_text = nt.read_text()
@@ -74,8 +69,7 @@ def build(archive, output):
         raise ValueError("unexpected miniprot FASTA reader")
     nt.write_text(nt_text.replace('fp = gzopen(fn, "r");',
                   'fp = !strcmp(fn, "-") ? gzdopen(0, "r") : gzopen(fn, "r");', 1))
-    mapper.write_text(text.replace('#include "mppriv.h"', '#include "mppriv.h"\n'
-                                  'extern int64_t ts_rank(const mp_idx_t *, uint32_t);'))
+    mapper.write_text(text)
     shutil.copyfile(HERE / "batch.c", src / "batch.c")
     with (src / "Makefile").open("a") as make:
         make.write("\ntipseek-miniprot-batch: batch.o libminiprot.a\n"

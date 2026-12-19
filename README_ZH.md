@@ -32,12 +32,12 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ### Linux x86_64 预编译版
 
-[v1.7.9 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.9) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
+[v1.7.10 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.9/TipSeek-v1.7.9-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.9-linux-x86_64.tar.gz
-cd TipSeek-v1.7.9-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.10/TipSeek-v1.7.10-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.10-linux-x86_64.tar.gz
+cd TipSeek-v1.7.10-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -46,7 +46,7 @@ cli/tipseek --version
 安装 Git、Rust 1.87（含 Cargo）、C/C++ 编译器及 zlib 开发包。仓库中的工具链配置已指定 Rust 版本。
 
 ```bash
-git clone --branch v1.7.9 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.10 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -101,7 +101,7 @@ cli/tipseek --assembly-mode exon \
 
 TipSeek 默认将编码区核酸参考翻译为蛋白质。若参考序列含有内含子，可用 `--gene-protein-reference DIR` 提供对应的蛋白质 FASTA。注释结果位于 `exon_out/exon/`。如需重建 SCO，请保留 `exon_out/gene/`、`exon_out/exon/` 及各样本目录下的 `filtered_pe/`。
 
-Linux 预编译包会自动启用 [miniprot Batch V2](docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。
+Linux 预编译包会自动启用 [miniprot Batch V3](docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。
 
 SCO 自动在同一家族的样本间共享参考坐标。要在不同命令之间[复用投影](docs/exon_ZH.md#复用参考蛋白投影)，请在运行前设置 `export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"`。默认不写入持久缓存。
 
@@ -160,7 +160,7 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 
 请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.9) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.9).
+> TipSeek contributors (2026). *TipSeek* (v1.7.10) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10).
 
 ## 致谢与许可
 
