@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.7 — Faster Exon annotation with miniprot Batch V2
+
+TipSeek 1.7.7 automatically detects the bundled Batch V2 helper when Exon uses miniprot 0.18-r281. Install miniprot separately and keep the extracted `cli/` and `optional/` directories together.
+
+- Stream candidate DNA to the helper without temporary batch FASTA files.
+- Parse reference proteins and sort their seeds once per batch. Reuse the mapping workspace and output buffers while preserving independent candidate ranking, GFF3 numbering and the existing worker budget.
+- Retry incomplete or failed batches individually. Padded joins and shadow validation retain individual calls.
+- Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching. An explicit path can select a compatible V1 or V2 helper. Run `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
+
 ## v1.7.6 — Faster protein projection in Exon and SCO
 
 TipSeek 1.7.6 reduces the time and memory needed to project reference proteins onto a shared backbone. Existing commands, worker allocation and biological selection rules are unchanged.

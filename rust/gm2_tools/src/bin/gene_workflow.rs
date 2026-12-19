@@ -1730,9 +1730,7 @@ fn annotate_with_reads(
         slot.get_or_insert_with(|| miniprot_batch::Config::new(backend_version.clone()));
     }
     let helper = match &backend {
-        AnnotationBackend::Miniprot(_, Some(c)) if shadow_executable.is_none() => {
-            c.helper.as_deref()
-        }
+        AnnotationBackend::Miniprot(_, Some(c)) if shadow_executable.is_none() => c.helper.as_ref(),
         _ => None,
     };
     if workers > 1 {

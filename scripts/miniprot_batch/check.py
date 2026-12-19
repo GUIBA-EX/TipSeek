@@ -38,7 +38,17 @@ def check(stock, batch, root):
     actual = subprocess.check_output([batch, "50000", targets, queries])
     if b"\tmRNA\t" not in expected or actual != expected:
         raise RuntimeError("independent and batch GFF3 output differ or no models were generated")
-    print(f"{len(candidates)} independent GFF3 outputs match")
+    streamed = subprocess.run([batch, "50000", "-", queries], input=targets.read_bytes(),
+                              capture_output=True, check=True)
+    if streamed.stderr or streamed.stdout != expected + b"##tipseek-batch-end\n":
+        raise RuntimeError("streaming response differs from independent calls")
+    # Reuse a panel for a larger batch, including empty hits after nonempty hits.
+    records = targets.read_bytes()
+    repeat = subprocess.run([batch, "50000", "-", queries], input=records * 7,
+                            capture_output=True, check=True)
+    if repeat.stderr or repeat.stdout != expected * 7 + b"##tipseek-batch-end\n":
+        raise RuntimeError("state leaked across candidates")
+    print(f"{len(candidates)} independent GFF3 outputs match file and stream modes")
 
 
 if __name__ == "__main__":

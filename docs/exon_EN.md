@@ -87,11 +87,7 @@ TipSeek moves private GFF3 and raw alignment directories as units and checks ind
 
 ### Linux binary package
 
-Install miniprot 0.18-r281 separately. From the extracted package directory, run the following command before starting Exon. Individual calls remain the default and apply automatically if the version differs.
-
-```bash
-export TIPSEEK_MINIPROT_BATCH="$PWD/optional/tipseek-miniprot-batch"
-```
+Install miniprot 0.18-r281 separately. If the package includes Batch V2, TipSeek finds `optional/tipseek-miniprot-batch` relative to the packaged `cli/bin/gene_workflow` executable. Keep these directories together. Without a compatible helper, TipSeek calls miniprot individually.
 
 ### Source builds
 
@@ -106,7 +102,9 @@ export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
 
 Use `cli/tipseek` in the Exon command above with the same executable supplied via `--gene-miniprot`. The builder downloads and verifies the pinned v0.18 source. Pass `--archive /path/to/v0.18.tar.gz` to build offline. Include the accompanying `LICENSE.miniprot` when distributing the helper.
 
-Each family worker submits up to 64 candidates at a time. Each candidate has its own sparse index, alignment ranking and GFF3 IDs. The worker budget and `-p` are unchanged. Failed or incomplete batches retry individually. Padded joins and shadow validation still use the original path. Batching changes command records and stderr logs. Run `unset TIPSEEK_MINIPROT_BATCH` to disable it.
+Each family worker submits at most 64 candidates. V2 reads candidates from standard input, parses the proteins once per batch and reuses sorted protein seeds, mapping workspace and output buffers. Each candidate keeps a separate index, ranking and GFF3 numbering. The worker budget and `-p` are unchanged. Padded joins and shadow validation retain individual calls. Failed or incomplete batches retry individually. Command records and stderr can differ between modes.
+
+Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching. An explicit path takes precedence and can also select a compatible V1 file-based helper. An invalid override selects individual calls. Use `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
 
 ## Method
 

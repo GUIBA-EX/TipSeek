@@ -137,6 +137,8 @@ cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA
 
 To reuse protein projections across commands, set `TIPSEEK_PROJECTION_CACHE` to the same trusted, writable directory outside the run and output directories before running Exon and SCO. The disk cache is off by default. See [projection reuse and hit rates](../../docs/exon_EN.md#reuse-protein-projections).
 
+The Linux package automatically enables [miniprot Batch V2](../../docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually. Incompatible helpers or failed batches fall back to individual calls. Run `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
+
 ## 3. Subcommands and default workflows
 
 Stage subcommands can be listed in execution order. Standalone workflows such as `mito`, `rad`, `population`, and `te` select their own fixed plans:

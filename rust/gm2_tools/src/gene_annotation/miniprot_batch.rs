@@ -6,24 +6,68 @@ pub(super) const LIMIT: usize = 64;
 #[derive(Clone, Debug)]
 pub(super) struct Config {
     pub version: String,
-    pub helper: Option<PathBuf>,
+    pub helper: Option<Helper>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Helper {
+    path: PathBuf,
+    stream: bool,
+}
+
+// Never search the current working directory or PATH for an implicit helper.
+fn packaged(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    if !bin.ends_with("cli/bin") {
+        return None;
+    }
+    let path = bin
+        .parent()?
+        .parent()?
+        .join("optional/tipseek-miniprot-batch");
+    path.is_file().then_some(path)
+}
+
+fn discover(
+    version: &str,
+    setting: Option<std::ffi::OsString>,
+    exe: Option<&Path>,
+) -> Option<Helper> {
+    if version != "0.18-r281" {
+        return None;
+    }
+    let explicit = setting.is_some();
+    let path = match setting {
+        Some(value) if value.is_empty() || value == "off" => return None,
+        Some(value) => PathBuf::from(value),
+        None => packaged(exe?)?,
+    };
+    let result = Command::new(&path).arg("--version").output();
+    match result
+        .as_ref()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| o.stdout.as_slice())
+    {
+        Some(b"tipseek-batch-v2 0.18-r281\n") => Some(Helper { path, stream: true }),
+        Some(b"tipseek-batch-v1 0.18-r281\n") if explicit => Some(Helper {
+            path,
+            stream: false,
+        }),
+        _ => {
+            eprintln!("Incompatible miniprot batch helper. Using individual calls.");
+            None
+        }
+    }
 }
 
 impl Config {
     pub fn new(version: String) -> Self {
-        let helper = env::var_os("TIPSEEK_MINIPROT_BATCH")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .filter(|path| {
-                let valid = version == "0.18-r281"
-                    && Command::new(path).arg("--version").output().is_ok_and(|o| {
-                        o.status.success() && o.stdout == b"tipseek-batch-v1 0.18-r281\n"
-                    });
-                if !valid {
-                    eprintln!("Incompatible miniprot batch helper. Using individual calls.");
-                }
-                valid
-            });
+        let helper = discover(
+            &version,
+            env::var_os("TIPSEEK_MINIPROT_BATCH"),
+            env::current_exe().ok().as_deref(),
+        );
         Self { version, helper }
     }
 }
@@ -58,26 +102,47 @@ fn split(bytes: &[u8], targets: &[(&str, &str)]) -> io::Result<Vec<Vec<u8>>> {
 }
 
 pub(super) fn run(
-    helper: &Path,
+    helper: &Helper,
     work: &Path,
     proteins: &Path,
     max_intron: usize,
     targets: &[(&str, &str)],
 ) -> io::Result<Vec<(AnnotationOutput, String)>> {
-    let path = work.join(format!("{}.batch.fasta", targets[0].0));
-    let mut writer = BufWriter::new(File::create(&path)?);
-    for (id, dna) in targets {
-        writeln!(writer, ">{id}\n{dna}")?;
-    }
-    writer.flush()?;
-    drop(writer);
-    let result = Command::new(helper)
-        .arg(max_intron.to_string())
-        .arg(&path)
-        .arg(proteins)
-        .output();
-    fs::remove_file(&path)?;
-    let result = result?;
+    use std::process::Stdio;
+    let path = if helper.stream {
+        PathBuf::from("-")
+    } else {
+        work.join(format!("{}.batch.fasta", targets[0].0))
+    };
+    let write_targets = |dst: &mut dyn Write| -> io::Result<()> {
+        let mut writer = BufWriter::new(dst);
+        for (id, dna) in targets {
+            writeln!(writer, ">{id}\n{dna}")?;
+        }
+        writer.flush()
+    };
+    let mut command = Command::new(&helper.path);
+    command.arg(max_intron.to_string()).arg(&path).arg(proteins);
+    let result = if helper.stream {
+        // V2 consumes all input before emitting output. Close stdin even on
+        // failure and always reap the child before attempting stock miniprot.
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let written = write_targets(&mut child.stdin.take().unwrap());
+        let output = child.wait_with_output()?;
+        written?;
+        output
+    } else {
+        let mut file = File::create(&path)?;
+        let written = write_targets(&mut file);
+        drop(file);
+        let output = written.and_then(|()| command.output());
+        fs::remove_file(&path)?;
+        output?
+    };
     if !result.status.success() || !result.stderr.is_empty() {
         return Err(io::Error::other(format!(
             "{} {}",
@@ -87,11 +152,21 @@ pub(super) fn run(
     }
     let command = format!(
         "{} {max_intron} {} {}",
-        helper.display(),
+        helper.path.display(),
         path.display(),
         proteins.display()
     );
-    Ok(split(&result.stdout, targets)?
+    let data = if helper.stream {
+        result
+            .stdout
+            .strip_suffix(b"##tipseek-batch-end\n")
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated miniprot V2 response")
+            })?
+    } else {
+        &result.stdout
+    };
+    Ok(split(data, targets)?
         .into_iter()
         .map(|stdout| {
             (
@@ -109,6 +184,51 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn packaged_v2_stream_and_v1_override() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let exe = root.join("cli/bin/gene_workflow");
+        let path = root.join("optional/tipseek-miniprot-batch");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let install = |version: &str, body: &str| {
+            fs::write(&path,format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo tipseek-batch-{version} 0.18-r281; exit 0; fi\nset -e\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let pick = |setting| discover("0.18-r281", setting, Some(&exe));
+        assert!(pick(None).is_none());
+        install(
+            "v2",
+            r#"test "$2" = -
+test "$(cat)" = ">A
+ACGT"
+printf '##tipseek-target A\n##gff-version 3\n##tipseek-batch-end\n'"#,
+        );
+        assert!(discover("0.19", None, Some(&exe)).is_none());
+        assert!(pick(Some("off".into())).is_none());
+        assert!(pick(Some("".into())).is_none());
+        assert!(pick(Some(root.join("missing").into())).is_none());
+        let driver = pick(None).unwrap();
+        let invoke = |helper| run(helper, root, &root.join("p.faa"), 50000, &[("A", "ACGT")]);
+        assert_eq!(invoke(&driver).unwrap()[0].0.stdout, b"##gff-version 3\n");
+        install(
+            "v2",
+            r#"cat >/dev/null
+printf '##tipseek-target A\n##gff-version 3\n'"#,
+        );
+        assert!(invoke(&driver).is_err());
+        install(
+            "v1",
+            r#"test -f "$2"
+printf '##tipseek-target A\n##gff-version 3\n'"#,
+        );
+        assert!(pick(None).is_none());
+        assert!(invoke(&pick(Some(path.into())).unwrap()).is_ok());
+        assert!(!root.join("A.batch.fasta").exists());
+    }
+
     #[test]
     fn batch_responses_preserve_empty_hits_and_reject_missing_or_reordered_records() {
         let data=b"##tipseek-target A\n##gff-version 3\n##tipseek-target B\n##gff-version 3\nB\tminiprot\n";

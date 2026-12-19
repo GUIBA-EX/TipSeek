@@ -137,6 +137,8 @@ cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA
 
 要跨命令复用参考蛋白投影，请在 Exon 和 SCO 运行前将 `TIPSEEK_PROJECTION_CACHE` 设为同一可信、可写的目录。该目录应位于运行目录和输出目录之外。默认不写入磁盘缓存。详见[投影缓存与命中率](../../docs/exon_ZH.md#复用参考蛋白投影)。
 
+Linux 预编译包会自动启用 [miniprot Batch V2](../../docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。不兼容或批次失败时自动逐条调用。用 `unset TIPSEEK_MINIPROT_BATCH` 恢复自动发现。
+
 ## 3. 子命令与默认流程
 
 阶段子命令可按执行顺序列出；`mito`、`rad`、`population` 和 `te` 等独立流程会选择自己的固定计划：
