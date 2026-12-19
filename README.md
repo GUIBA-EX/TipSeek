@@ -32,12 +32,12 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.5 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.5) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
+The [v1.7.6 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.6) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.5/TipSeek-v1.7.5-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.5-linux-x86_64.tar.gz
-cd TipSeek-v1.7.5-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.6/TipSeek-v1.7.6-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.6-linux-x86_64.tar.gz
+cd TipSeek-v1.7.6-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -46,7 +46,7 @@ cli/tipseek --version
 For a source build, install Git, Rust 1.87 with Cargo, a C/C++ compiler and the zlib development files. The repository pins the Rust toolchain.
 
 ```bash
-git clone --branch v1.7.5 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.6 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -101,7 +101,9 @@ cli/tipseek --assembly-mode exon \
 
 TipSeek translates coding nucleotide references by default. For references that contain introns, supply matching protein FASTAs with `--gene-protein-reference DIR`. Look in `exon_out/exon/` for annotations. Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` for the next step.
 
-TipSeek v1.7.5 adds [TSA storage](docs/exon_EN.md#optional-tsa-storage). Add `--annotation-storage tsa` to a full Exon run to compress GFF3, raw alignments and logs by family. Separate files remain the default. Standard and Sensitive read either layout directly. Set `TIPSEEK_EXON_PROFILE=1` or `TIPSEEK_SCO_PROFILE=1` for [stage timings](docs/exon_EN.md#optional-annotation-and-sco-timings).
+TipSeek v1.7.6 speeds up protein projection in Exon and SCO. SCO automatically shares reference coordinates across samples within a family. To [reuse projections across commands](docs/exon_EN.md#reuse-protein-projections), set `export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"` before running Exon and SCO. The disk cache is off by default.
+
+For [TSA storage](docs/exon_EN.md#optional-tsa-storage), add `--annotation-storage tsa` to a full Exon run to compress GFF3, raw alignments and logs by family. Separate files remain the default. Standard and Sensitive read either layout directly. Set `TIPSEEK_EXON_PROFILE=1` or `TIPSEEK_SCO_PROFILE=1` for [stage timings](docs/exon_EN.md#optional-annotation-and-sco-timings).
 
 ### 4. Reconstruct SCOs from an Exon run
 
@@ -152,7 +154,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.5) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.5).
+> TipSeek contributors (2026). *TipSeek* (v1.7.6) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.6).
 
 ## Acknowledgements and license
 

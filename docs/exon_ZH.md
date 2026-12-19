@@ -54,6 +54,20 @@ cli/tipseek export-annotation --run exon_output -o full_export
 
 将示例中的样本目录名和家族名替换为实际值。目标须为运行目录外的新目录。可使用完整运行目录或独立注释目录作为输入。省略筛选条件时导出全部标准 GFF3 和原始后端文件，包括日志。完整导出会重新创建大量小文件。
 
+## 复用参考蛋白投影
+
+同一家族内，SCO 自动在样本间共享骨架和有序参考蛋白序列均相同的投影。若要跨命令复用，请在运行目录和输出目录之外指定可信、可写的缓存目录。默认不写入持久缓存。
+
+```bash
+export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"
+TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
+```
+
+缓存只保存参考序列及其比对结果。参考序列、骨架或缓存格式版本变化时重新计算。文件损坏或读取失败时自动重算。两次运行之间可删除缓存目录。桥接验证、多序列比对检查和读段支持仍按样本独立判断。
+
+启用分阶段计时后，额外的 `EXON_PROJECTION_CACHE` 或 `SCO_PROJECTION_CACHE` 行分别记录内存命中、磁盘命中、未命中和读写或校验错误次数。命中率为 `(memory + disk) / (memory + disk + misses)`，只统计需要比对的非空、非相同序列对。辅助参考序列也参与投影，计数可能高于最终投影表的行数。
+
 ## 可选的注释与 SCO 分阶段计时
 
 ```bash

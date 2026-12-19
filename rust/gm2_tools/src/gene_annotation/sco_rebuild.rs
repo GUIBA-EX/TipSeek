@@ -454,13 +454,14 @@ pub(super) fn recover_with_reads(
                                 .map_err(invalid)?;
                         let mut manifest = String::new();
                         let mut projection = String::new();
+                        let mut projection_cache = Default::default();
                         let mut controls = String::new();
                         let family_path = staging.join("sco").join(format!("{}.fasta", job.family));
                         for ((sample, models), dna) in
                             job.samples.iter().zip(&sample_models).zip(&sample_dna)
                         {
                             let project_time = stage_profile::PROJECT.start();
-                            let mut recovered = exon_recovery::reconstruct_checked(
+                            let mut recovered = exon_recovery::reconstruct_cached(
                                 models,
                                 &proteins,
                                 Some(&reference),
@@ -468,6 +469,7 @@ pub(super) fn recover_with_reads(
                                 msa.as_ref(),
                                 reads.mode != Mode::P2,
                                 matches!(reads.mode, Mode::P3c | Mode::P3d),
+                                &mut projection_cache,
                             )
                             .map_err(invalid)?;
                             drop(project_time);

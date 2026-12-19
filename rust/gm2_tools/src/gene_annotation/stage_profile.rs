@@ -74,6 +74,11 @@ impl Report {
 impl Drop for Report {
     fn drop(&mut self) {
         let elapsed = self.1.elapsed().as_secs_f64();
+        let [memory, disk, misses, errors] = gm2_tools::gene_annotation::projection_cache::counts();
+        eprintln!(
+            "{}_PROJECTION_CACHE\tmemory={memory}\tdisk={disk}\tmisses={misses}\terrors={errors}",
+            self.0
+        );
         for stage in ALL {
             let ns = stage.nanos.load(Relaxed);
             if ns != 0 {

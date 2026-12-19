@@ -348,6 +348,8 @@ fn missed_exons_survive_parallel_cohort_replay_with_aligned_proteins() {
     }
     let serial = root.join("serial");
     let replay = Command::new(env!("CARGO_BIN_EXE_gene_workflow"))
+        .env("TIPSEEK_SCO_PROFILE", "1")
+        .env_remove("TIPSEEK_PROJECTION_CACHE")
         .arg("recover-sco")
         .arg("--annotation")
         .arg(&serial)
@@ -361,6 +363,11 @@ fn missed_exons_survive_parallel_cohort_replay_with_aligned_proteins() {
         replay.status.success(),
         "{}",
         String::from_utf8_lossy(&replay.stderr)
+    );
+    let profile = String::from_utf8_lossy(&replay.stderr);
+    assert!(
+        profile.contains("SCO_PROJECTION_CACHE\tmemory=1\tdisk=0\tmisses=1\terrors=0"),
+        "{profile}"
     );
     for rel in [
         "sco/f.fasta",

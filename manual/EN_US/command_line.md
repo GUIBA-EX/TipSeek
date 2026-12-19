@@ -135,6 +135,8 @@ cli/tipseek --assembly-mode exon --annotation-storage tsa -f samples.tsv -r fami
 cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA_export
 ```
 
+To reuse protein projections across commands, set `TIPSEEK_PROJECTION_CACHE` to the same trusted, writable directory outside the run and output directories before running Exon and SCO. The disk cache is off by default. See [projection reuse and hit rates](../../docs/exon_EN.md#reuse-protein-projections).
+
 ## 3. Subcommands and default workflows
 
 Stage subcommands can be listed in execution order. Standalone workflows such as `mito`, `rad`, `population`, and `te` select their own fixed plans:

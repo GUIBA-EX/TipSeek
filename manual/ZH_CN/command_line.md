@@ -135,6 +135,8 @@ cli/tipseek --assembly-mode exon --annotation-storage tsa -f samples.tsv -r fami
 cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA_export
 ```
 
+要跨命令复用参考蛋白投影，请在 Exon 和 SCO 运行前将 `TIPSEEK_PROJECTION_CACHE` 设为同一可信、可写的目录。该目录应位于运行目录和输出目录之外。默认不写入磁盘缓存。详见[投影缓存与命中率](../../docs/exon_ZH.md#复用参考蛋白投影)。
+
 ## 3. 子命令与默认流程
 
 阶段子命令可按执行顺序列出；`mito`、`rad`、`population` 和 `te` 等独立流程会选择自己的固定计划：

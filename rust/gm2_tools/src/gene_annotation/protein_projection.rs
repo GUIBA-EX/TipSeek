@@ -4,12 +4,180 @@
 const INF: u32 = u32::MAX / 4;
 const MAX_CELLS: usize = 4_000_000;
 
+// The first pass uses exactly the historical band. Its cost is both the
+// certificate for the second pass and part of the resource-limit policy.
+fn fits(n: usize, m: usize, width: usize) -> bool {
+    let mut cells = 0;
+    for i in 0..=n {
+        cells += (i + width).min(m) + 1 - i.saturating_sub(width);
+        if cells > MAX_CELLS {
+            return false;
+        }
+    }
+    true
+}
+
+trait Score: Copy {
+    fn store(cost: u32) -> Self;
+    fn load(self) -> u32;
+}
+impl Score for u32 {
+    fn store(cost: u32) -> Self {
+        cost
+    }
+    fn load(self) -> u32 {
+        self
+    }
+}
+impl Score for u16 {
+    fn store(cost: u32) -> Self {
+        cost as u16
+    }
+    fn load(self) -> u32 {
+        u32::from(self)
+    }
+}
+
+struct Workspace<T> {
+    forward: Vec<T>,
+    offsets: Vec<usize>,
+    row: Vec<u32>,
+}
+impl<T: Score> Workspace<T> {
+    const fn new() -> Self {
+        Self {
+            forward: Vec::new(),
+            offsets: Vec::new(),
+            row: Vec::new(),
+        }
+    }
+
+    // row[j+1] holds the previous row until we visit j. Only the certified
+    // pass needs a matrix for checking all optimal edges on the return scan.
+    fn forward(&mut self, a: &[u8], b: &[u8], left: usize, right: usize, save: bool) -> u32 {
+        self.forward.clear();
+        self.offsets.clear();
+        self.row.resize(b.len() + 2, INF);
+        self.row.fill(INF);
+        self.row[1] = 0;
+        for i in 0..=a.len() {
+            let lo = i.saturating_sub(left);
+            let hi = b.len().min(i + right);
+            if save {
+                self.offsets.push(self.forward.len());
+            }
+            let mut diagonal = self.row[lo];
+            let mut horizontal = INF;
+            for j in lo..=hi {
+                let above = self.row[j + 1];
+                let sub = if i == 0 {
+                    if j == 0 {
+                        0
+                    } else {
+                        INF
+                    }
+                } else if j == 0 {
+                    INF
+                } else {
+                    diagonal + u32::from(a[i - 1] != b[j - 1])
+                };
+                let v = sub.min(above.min(horizontal) + 2);
+                if save {
+                    self.forward.push(T::store(v));
+                }
+                diagonal = above;
+                horizontal = v;
+                self.row[j + 1] = v;
+            }
+        }
+        self.row[b.len() + 1]
+    }
+
+    fn solve(&mut self, a: &[u8], b: &[u8], width: usize) -> Option<(Vec<Option<usize>>, u32)> {
+        let (n, m) = (a.len(), b.len());
+        let upper = self.forward(a, b, width, width, false);
+        let gaps = (upper / 2) as usize;
+        if gaps > width && !fits(n, m, gaps) {
+            return None;
+        }
+        // Every optimal path has at most 'gaps' insertions plus deletions,
+        // and insertions minus deletions is m-n. Bound each side separately.
+        let left = (gaps + n - m) / 2;
+        let right = (gaps + m - n) / 2;
+        let cost = self.forward(a, b, left, right, true);
+        let mut positions = vec![None; n];
+        self.row.fill(INF);
+        for i in (0..=n).rev() {
+            let lo = i.saturating_sub(left);
+            let hi = m.min(i + right);
+            let mut diagonal = self.row[hi + 1];
+            let mut horizontal = INF;
+            let mut unique = None;
+            let mut ambiguous = false;
+            let start = self.offsets[i];
+            let prefixes = &self.forward[start..start + hi - lo + 1];
+            for j in (lo..=hi).rev() {
+                let below = self.row[j];
+                let sub = if i == n {
+                    if j == m {
+                        0
+                    } else {
+                        INF
+                    }
+                } else if j == m {
+                    INF
+                } else {
+                    diagonal + u32::from(a[i] != b[j])
+                };
+                let prefix = prefixes[j - lo].load();
+                if i < n {
+                    if prefix + 2 + below == cost {
+                        ambiguous = true;
+                    }
+                    if prefix + sub == cost {
+                        ambiguous |= unique.is_some();
+                        unique = Some(j);
+                    }
+                }
+                let v = sub.min(below.min(horizontal) + 2);
+                diagonal = below;
+                horizontal = v;
+                self.row[j] = v;
+            }
+            if i < n && !ambiguous {
+                positions[i] = unique;
+            }
+        }
+        Some((positions, cost))
+    }
+}
+
+pub(super) fn solve(a: &[u8], b: &[u8]) -> Option<(Vec<Option<usize>>, u32)> {
+    use std::cell::RefCell;
+    thread_local! {
+        static SMALL: RefCell<Workspace<u16>> = const { RefCell::new(Workspace::new()) };
+        static LARGE: RefCell<Workspace<u32>> = const { RefCell::new(Workspace::new()) };
+    }
+    let width = a.len().abs_diff(b.len()) + 16;
+    if !fits(a.len(), b.len(), width) {
+        return None;
+    }
+    // Any reachable prefix can follow the diagonal then use terminal gaps.
+    if a.len().max(b.len()) <= usize::from(u16::MAX) / 2 {
+        SMALL.with(|w| w.borrow_mut().solve(a, b, width))
+    } else {
+        LARGE.with(|w| w.borrow_mut().solve(a, b, width))
+    }
+}
+
+#[cfg(test)]
 struct Band {
     start: Vec<usize>,
     end: Vec<usize>,
     offset: Vec<usize>,
     values: Vec<u32>,
 }
+#[cfg(test)]
 impl Band {
     fn new(n: usize, m: usize, width: usize) -> Option<Self> {
         let mut start = Vec::new();
@@ -46,6 +214,7 @@ impl Band {
     }
 }
 
+#[cfg(test)]
 fn align(a: &[u8], b: &[u8], width: usize) -> Option<(Band, Band, u32)> {
     let (n, m) = (a.len(), b.len());
     let mut forward = Band::new(n, m, width)?;
@@ -87,7 +256,7 @@ fn align(a: &[u8], b: &[u8], width: usize) -> Option<(Band, Band, u32)> {
     Some((forward, backward, cost))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResidueMap {
     pub positions: Vec<Option<usize>>,
     pub status: &'static str,
@@ -100,7 +269,7 @@ pub fn map(source: &str, backbone: &str) -> ResidueMap {
 
 /// A bridge can only restore a filtered diagonal of the globally certified
 /// alignment. The two flanks must also be observed in the same sample model.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Bridge {
     pub start: usize,
     pub target: usize,
@@ -113,14 +282,20 @@ pub(super) fn map_with_bridges(
     backbone: &str,
     bridges: &mut Vec<Bridge>,
 ) -> ResidueMap {
-    map_columns(source, backbone, bridges, &mut Vec::new())
+    let result = if source == backbone || source.is_empty() || backbone.is_empty() {
+        None
+    } else {
+        solve(source.as_bytes(), backbone.as_bytes())
+    };
+    from_coordinates(source, backbone, bridges, &mut Vec::new(), result)
 }
 
-pub(super) fn map_columns(
+pub(super) fn from_coordinates(
     source: &str,
     backbone: &str,
     bridges: &mut Vec<Bridge>,
     columns: &mut Vec<Option<usize>>,
+    coordinates: Option<(Vec<Option<usize>>, u32)>,
 ) -> ResidueMap {
     let (a, b) = (source.as_bytes(), backbone.as_bytes());
     let rejected = |status| ResidueMap {
@@ -139,41 +314,9 @@ pub(super) fn map_columns(
     if a.is_empty() || b.is_empty() {
         return rejected("empty_reference");
     }
-    // Start narrow: orthologous proteins usually need few indels. The cost
-    // bound below expands the band when needed, without changing exactness.
-    let mut width = a.len().abs_diff(b.len()) + 16;
-    let Some((mut f, mut r, mut cost)) = align(a, b, width) else {
+    let Some((mut positions, cost)) = coordinates else {
         return rejected("alignment_resource_limit");
     };
-    // Any path no worse than this one has at most cost/2 gap residues, so
-    // cannot leave this band. Expand until the result is globally exact.
-    if width < (cost / 2) as usize {
-        width = (cost / 2) as usize;
-        let Some(result) = align(a, b, width) else {
-            return rejected("alignment_resource_limit");
-        };
-        (f, r, cost) = result;
-    }
-    let mut positions = vec![None; a.len()];
-    for i in 0..a.len() {
-        let mut unique = None;
-        let mut alternatives = false;
-        for j in f.start[i]..f.end[i] {
-            let prefix = f.get(i, j);
-            if prefix + 2 + r.get(i + 1, j) == cost {
-                alternatives = true;
-            }
-            if j < b.len() && prefix + u32::from(a[i] != b[j]) + r.get(i + 1, j + 1) == cost {
-                if unique.is_some_and(|old| old != j) {
-                    alternatives = true;
-                }
-                unique = Some(j);
-            }
-        }
-        if !alternatives {
-            positions[i] = unique;
-        }
-    }
     let paired = positions.iter().flatten().count();
     let identical = positions
         .iter()
@@ -324,5 +467,64 @@ mod tests {
             map_with_bridges(a, b, &mut spans);
             assert!(spans.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    fn check(a: &[u8], b: &[u8]) {
+        let (f, r, cost) = align(a, b, a.len().max(b.len())).unwrap();
+        let mut pos = vec![None; a.len()];
+        for (i, cell) in pos.iter_mut().enumerate() {
+            let mut tied = false;
+            for j in 0..=b.len() {
+                let p = f.get(i, j);
+                tied |= p + 2 + r.get(i + 1, j) == cost;
+                if j < b.len() && p + u32::from(a[i] != b[j]) + r.get(i + 1, j + 1) == cost {
+                    tied |= cell.is_some();
+                    *cell = Some(j);
+                }
+            }
+            if tied {
+                *cell = None;
+            }
+        }
+        let result = solve(a, b).unwrap();
+        assert_eq!(result, (pos, cost), "{a:?} vs {b:?}");
+        assert_eq!(
+            Workspace::<u32>::new().solve(a, b, a.len().abs_diff(b.len()) + 16),
+            Some(result)
+        );
+    }
+    #[test]
+    fn rolling_rows_match_every_optimal_edge() {
+        let mut x = 25u32;
+        let mut sequence = |len| {
+            (0..len)
+                .map(|_| {
+                    x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                    b"AAACGTX*"[(x >> 29) as usize]
+                })
+                .collect::<Vec<_>>()
+        };
+        for i in 1..=160 {
+            check(&sequence(i), &sequence(1 + i * 71 % 135));
+        }
+        let a = "ACDEFGHIKLMNPQRSTVWY".repeat(12);
+        let b = format!("{}{}{}{}", &a[..23], &a[82..190], "X".repeat(63), &a[190..]);
+        check(a.as_bytes(), b.as_bytes());
+        check(b.as_bytes(), a.as_bytes());
+    }
+    #[test]
+    fn legacy_cell_budget_and_wide_integer_fallback() {
+        assert!(solve(&[b'A'; 3000], &[b'C'; 3000]).is_none());
+        assert!(solve(&[b'A'; 100], &[b'C'; 45000]).is_none());
+        let a = vec![b'A'; 33000];
+        let mut b = a.clone();
+        b[123] = b'C';
+        let (positions, cost) = solve(&a, &b).unwrap();
+        assert_eq!(cost, 1);
+        assert!(positions.iter().enumerate().all(|(i, j)| *j == Some(i)));
     }
 }

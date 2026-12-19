@@ -21,6 +21,7 @@ pub mod library;
 pub mod local_exons;
 mod model;
 pub mod paralog;
+pub mod projection_cache;
 pub mod protein_projection;
 pub mod read_rescue;
 pub mod reads;

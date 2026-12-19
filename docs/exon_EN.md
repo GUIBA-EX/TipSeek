@@ -54,6 +54,20 @@ cli/tipseek export-annotation --run exon_output -o full_export
 
 Replace the sample directory name and family ID with your own. Use a new destination outside the input run or standalone annotation directory. Without filters the command restores all normalized GFF3 and raw backend files, including logs. A full export recreates the small files.
 
+## Reuse protein projections
+
+SCO automatically shares reference coordinates across samples in a family when their backbone and ordered protein sequences match. To reuse projections across commands, set an optional cache directory outside the run and output directories. Use a trusted, writable location. Leave the variable unset for no persistent cache.
+
+```bash
+export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"
+TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
+```
+
+Each file contains only reference-derived data. Changes to the sequence panel, backbone or format version cause a miss. Unreadable or damaged entries are recomputed. Removing this directory between runs only affects performance. Sample-specific bridges, MSA checks and read support are evaluated separately.
+
+With timing enabled, the additional `EXON_PROJECTION_CACHE` or `SCO_PROJECTION_CACHE` line reports memory hits, disk hits, misses and I/O or validation errors. Count only nonempty, nonidentical pairs that need alignment. The hit rate is `(memory + disk) / (memory + disk + misses)`. The count can exceed the number of reported projection rows because secondary profiles also use reference columns.
+
 ## Optional annotation and SCO timings
 
 ```bash

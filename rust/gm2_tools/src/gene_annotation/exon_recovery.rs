@@ -538,6 +538,29 @@ pub fn reconstruct_checked(
     copy_aware: bool,
     cross_check: bool,
 ) -> Result<ScoSequence, String> {
+    reconstruct_cached(
+        models,
+        proteins,
+        requested,
+        candidates,
+        aligned,
+        copy_aware,
+        cross_check,
+        &mut Default::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reconstruct_cached(
+    models: &[GeneModel],
+    proteins: &BTreeMap<String, String>,
+    requested: Option<&str>,
+    candidates: &BTreeMap<String, String>,
+    aligned: Option<&BTreeMap<String, String>>,
+    copy_aware: bool,
+    cross_check: bool,
+    cache: &mut super::projection_cache::ProjectionCache,
+) -> Result<ScoSequence, String> {
     let (reference, selection) = choose_reference(models, proteins, requested)?;
     let backbone = &proteins[&reference];
     let mut maps = BTreeMap::new();
@@ -548,14 +571,15 @@ pub fn reconstruct_checked(
         .filter(|m| projectable(m))
         .map(|m| m.protein_id.as_str())
         .collect();
-    for (id, source) in proteins {
+    cache.prepare(proteins, backbone);
+    for (idx, (id, source)) in proteins.iter().enumerate() {
         let used = needed.contains(id.as_str());
         if !cross_check && !used && (proteins.len() < 2 || candidates.is_empty()) {
             continue;
         }
         let mut spans = Vec::new();
         let mut row = Vec::new();
-        let map = super::protein_projection::map_columns(source, backbone, &mut spans, &mut row);
+        let map = cache.project(idx, source, backbone, &mut spans, &mut row);
         if !row.is_empty() {
             columns.insert(id.clone(), row);
         }
@@ -566,6 +590,7 @@ pub fn reconstruct_checked(
             }
         }
     }
+    cache.publish();
     let mut profile = super::secondary::Profile::build(proteins, &reference, columns, aligned)?;
     if cross_check {
         profile.guide = Some(super::reference_check::Guide::build(

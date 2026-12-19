@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.6 — Faster protein projection in Exon and SCO
+
+TipSeek 1.7.6 reduces the time and memory needed to project reference proteins onto a shared backbone. Existing commands, worker allocation and biological selection rules are unchanged.
+
+- Tighten the alignment band and reuse rolling score buffers while preserving ambiguity checks across all optimal paths and the existing resource limits.
+- Share reference coordinates across samples within each SCO family. Sample-specific evidence and bridge checks remain independent.
+- Optionally reuse projections across commands. Set `export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"` before Exon and SCO. Choose a trusted, writable directory outside the run and output directories. The disk cache is off by default.
+- Recompute missing or invalid entries. Set `TIPSEEK_EXON_PROFILE=1` or `TIPSEEK_SCO_PROFILE=1` to report memory hits, disk hits, misses and errors.
+
 ## v1.7.5 — Compact Exon annotation storage with TSA
 
 TipSeek 1.7.5 adds optional TSA storage for Exon runs. Existing commands, worker allocation and SCO presets are unchanged.
