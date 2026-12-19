@@ -89,7 +89,7 @@ impl<'a> ProteinScreen<'a> {
         let mut diagonals = std::collections::HashMap::new();
         for (strand, oriented) in [dna, reverse.as_str()].into_iter().enumerate() {
             for frame in 0..3 {
-                let codons = oriented.as_bytes()[frame..].chunks_exact(3);
+                let codons = oriented.as_bytes()[frame..].as_chunks::<3>().0.iter();
                 let aa = &mut translated[..codons.len()];
                 for (residue, codon) in aa.iter_mut().zip(codons) {
                     *residue = fast_codon(codon);
@@ -125,7 +125,13 @@ impl<'a> ProteinScreen<'a> {
         let mut scan = |strand: &[u8]| {
             (0..3).any(|frame| {
                 aa.clear();
-                aa.extend(strand[frame..].chunks_exact(3).map(fast_codon));
+                aa.extend(
+                    strand[frame..]
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|codon| fast_codon(codon)),
+                );
                 self.protein_supported(&aa)
             })
         };

@@ -63,7 +63,7 @@ pub fn parse_vulgar(
         };
         let (mut q, mut t) = (qs, ts);
         let mut exon_start = t;
-        for op in f[10..].chunks_exact(3) {
+        for op in f[10..].as_chunks::<3>().0.iter() {
             let qa: usize = op[1].parse().map_err(|_| "invalid_advance")?;
             let ta: usize = op[2].parse().map_err(|_| "invalid_advance")?;
             if !matches!(op[0], "M" | "G" | "F" | "S" | "5" | "3" | "I")

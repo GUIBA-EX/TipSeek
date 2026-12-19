@@ -58,7 +58,7 @@ impl Buffer {
             let mut out = peptides.iter_mut();
             for strand in strands.chunks_exact(dna.len()) {
                 for frame in 0..3 {
-                    for codon in strand[frame..].chunks_exact(3) {
+                    for codon in strand[frame..].as_chunks::<3>().0.iter() {
                         *out.next().unwrap() = fast_codon(codon);
                     }
                 }
@@ -82,7 +82,7 @@ impl Buffer {
     pub fn pairs(&self) -> impl Iterator<Item = [Read<'_>; 2]> {
         let mut bytes = self.bytes.as_slice();
         debug_assert!(self.lengths.len().is_multiple_of(2));
-        self.lengths.chunks_exact(2).map(move |lens| {
+        self.lengths.as_chunks::<2>().0.iter().map(move |lens| {
             [lens[0], lens[1]].map(|n| {
                 let (data, rest) = bytes.split_at(size(n));
                 bytes = rest;
@@ -116,7 +116,13 @@ mod tests {
             let mut expected = Vec::new();
             for strand in [read.dna, read.reverse] {
                 for frame in 0..3 {
-                    expected.extend(strand[frame..].chunks_exact(3).map(|c| codon_aa(c) as u8));
+                    expected.extend(
+                        strand[frame..]
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|c| codon_aa(c) as u8),
+                    );
                 }
             }
             assert_eq!(read.peptides, expected);

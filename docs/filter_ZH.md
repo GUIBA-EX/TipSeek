@@ -57,6 +57,14 @@ MainFilter 将一个 k-mer 与其反向互补统一为 canonical key，因此一
 
 `ref_reads_count_dict.txt` 表示“首次被招募到该 locus 的 reads 数”，不是最终组装覆盖度，也不是基因/等位基因拷贝数。
 
+当 `-kf 21`、`-s 4` 且处理器支持 AVX-512 VBMI、BW 和 DQ 时，程序一次计算八个窗口的正向与反向互补序列，逐个取较小的键。双端批量查询直接写入置换后的键和位置。其他处理器仍使用 AVX2 或标量路径，v7 字典无需重建。
+
+## 压缩输入
+
+MainFilter、UCE 和 SCO Sensitive 整库招募共用 gzip 读取器。Linux 本机构建会检查 `/usr/include/isa-l/igzip_lib.h`。如果头文件在其他位置，请在构建前将 `TIPSEEK_ISAL_INCLUDE` 指向包含 `isa-l/` 的目录。运行时优先加载 `libisal.so.2`，不可用时按顺序探测 zlib-ng、系统 zlib。设置 `TIPSEEK_DISABLE_ISAL=1` 可关闭 ISA-L。启动日志会显示使用的解压后端。ISA-L 支持拼接的 gzip 成员，遇到截断或校验错误会终止读取。解压不会增加进程或线程。
+
+开发者可用[独立的 PGO 构建流程](development/pgo.md)训练和评估指定程序。
+
 ## 缓存
 
 同一套参考可通过 `--reuse-reference-cache` 复用字典。单样本 gene 和 exon 任务在过滤进程内准备字典，多样本任务先准备一份字典，再由各样本进程独立查询。`-p` 的含义不变。
@@ -93,7 +101,7 @@ k 不超过 64 时，Refilter 一次扫描同时构建正反链参考键。窗�
 | 多 locus 命中 | 多个容器对象与间接访问 | 多命中 locus ID 压入连续 `packed_hits`，查询时直接取切片。 |
 | 参考重复使用 | 每个样本重复构建/解析参考 | 带内容 SHA-256 校验的二进制字典缓存；失效时安全重建。 |
 | FASTA/FASTQ 读取 | `String`、UTF-8 校验和大小写规范化拷贝 | 字节级 `read_until`，复用行/记录缓冲；DNA 查表同时接受大小写。 |
-| gzip 输入 | 默认小缓冲导致较多 FFI/系统调用 | 外层 reader 与 zlib `gzbuffer` 均使用 1 MiB 缓冲；运行时有 zlib-ng 时自动使用，否则回退系统 zlib。 |
+| gzip 输入 | 默认小缓冲导致较多 FFI/系统调用 | 使用 1 MiB 缓冲，按运行环境选择 ISA-L、zlib-ng 或系统 zlib。 |
 | 分 locus 输出 | 频繁打开文件、全局 flush 抖动 | 常驻文件句柄、每 locus 缓冲、高/低水位批量 flush、有限 buffer pool 与大缓冲回收。 |
 | 编码与日志 | 临时对象和频繁小写入 | 文本/GM2 编码复用 scratch buffer；日志使用缓冲写入。 |
 

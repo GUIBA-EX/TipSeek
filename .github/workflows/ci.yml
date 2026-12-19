@@ -16,15 +16,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  msrv:
-    name: Minimum supported Rust
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.87.0
-      - name: Check MSRV build
-        run: cargo +1.87.0 check --locked --workspace
-
   rust:
     name: Rust workspace
     runs-on: ubuntu-latest
@@ -43,6 +34,16 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Check portable build before installing ISA-L
+        run: cargo check --locked --workspace
+      - name: Install optional ISA-L headers and runtime
+        run: sudo apt-get update && sudo apt-get install -y libisal-dev
+      - name: Enable ISA-L header detection for subsequent steps
+        run: echo "TIPSEEK_ISAL_INCLUDE=/usr/include" >> "$GITHUB_ENV"
+      - name: Verify ISA-L and fallback readers
+        run: |
+          TIPSEEK_TEST_GZIP_BACKEND=ISA-L cargo test --locked -p tipseek_gzip
+          TIPSEEK_DISABLE_ISAL=1 cargo test --locked -p tipseek_gzip
       - name: Test workspace
         run: cargo test --locked --workspace
       - name: Lint workspace

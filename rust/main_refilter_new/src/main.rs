@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use tipseek_read_store::{Columns, FamilyReader, Keep, Mask, Store, FILE_NAME, KEEP_FILE};
 
+#[allow(
+    clippy::approx_constant,
+    reason = "Keep the historical run-length threshold bit-exact"
+)]
 const RUN_LEN_CONST: f64 = 0.577_215_664_9_f64 / std::f64::consts::LN_2 - 1.5;
 const THR_P95_2T: f64 = 1.96;
 const THR_1E5_1T: f64 = 3.74;

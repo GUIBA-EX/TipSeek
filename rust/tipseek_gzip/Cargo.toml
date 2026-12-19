@@ -1,0 +1,16 @@
+[package]
+name = "tipseek_gzip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+flate2 = "1"
+tempfile = "3"

@@ -190,7 +190,9 @@ impl Profile {
             if model.cds.get(offset..offset + 15) != Some(oriented.as_str())
                 || !oriented
                     .as_bytes()
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|c| codon_aa(c) as u8)
                     .eq(aa.iter().copied())
             {

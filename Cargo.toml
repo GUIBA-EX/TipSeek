@@ -2,6 +2,7 @@
 members = [
     "rust/build_consensus",
     "rust/tipseek_cli",
+    "rust/tipseek_gzip",
     "rust/tipseek_read_store",
     "rust/gm2_tools",
     "rust/main_assembler",
@@ -18,9 +19,9 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.7.11"
+version = "1.7.12"
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
 
 [profile.release]

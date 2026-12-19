@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.12 — MainFilter V3 P1
+
+- MainFilter generates eight overlapping 21-mers per batch on AVX-512 VBMI/BW/DQ CPUs at stride four. Paired queries receive the permuted keys directly. The v7 dictionary and existing CPU fallbacks remain compatible.
+- MainFilter, UCE and SCO library recruitment share a gzip reader. Native Linux builds with ISA-L headers can load libisal.so.2 at runtime. Set `TIPSEEK_DISABLE_ISAL=1` to use the previous backend.
+- All workspace packages now require Rust 1.100.1. An optional [PGO build script](docs/development/pgo.md) trains selected executables in an isolated directory.
+- Resolve the launcher symlink before looking up component binaries on macOS.
+
 ## v1.7.11 — Faster read recruitment with MainFilter V3
 
 MainFilter V3 accelerates read recruitment without changing the command line, worker allocation, k-mer sampling positions or biological decision rules.

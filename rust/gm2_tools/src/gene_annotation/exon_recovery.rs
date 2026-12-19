@@ -694,7 +694,7 @@ fn project_bridge(
     }) {
         return None;
     }
-    for (k, c) in seq.as_bytes().chunks_exact(3).enumerate() {
+    for (k, c) in seq.as_bytes().as_chunks::<3>().0.iter().enumerate() {
         let aa = super::codon_aa(c) as u8;
         if aa != backbone[span.target - FLANK + k]
             && (!(FLANK..FLANK + n).contains(&k) || aa != span.residues[k - FLANK])
@@ -972,7 +972,7 @@ fn project(
     let local_fragments = if let Some(primary) = prior_fragments {
         let mut extra = vec![0u8; bases.len()];
         for hit in &primary.local_fragments {
-            for (i, codon) in hit.dna.as_bytes().chunks_exact(3).enumerate() {
+            for (i, codon) in hit.dna.as_bytes().as_chunks::<3>().0.iter().enumerate() {
                 let Some(&Some(target)) = maps[&reference].positions.get(hit.target.start + i)
                 else {
                     continue;

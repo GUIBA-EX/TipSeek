@@ -89,7 +89,9 @@ fn edges<'a>(
             };
         }
         if !word
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| codon_aa(c) as u8)
             .eq(peptide.iter().copied())
         {

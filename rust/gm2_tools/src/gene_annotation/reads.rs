@@ -77,7 +77,13 @@ impl<'a> Index<'a> {
             // Six disjoint seeds suffice: with at most five substitutions,
             // at least one must be exact. All competing placements within the
             // edit margin remain discoverable without scanning every window.
-            for (block, window) in query.chunks_exact(K).take(MAX_EDIT + 1).enumerate() {
+            for (block, window) in query
+                .as_chunks::<K>()
+                .0
+                .iter()
+                .take(MAX_EDIT + 1)
+                .enumerate()
+            {
                 let offset = block * K;
                 if let Some(positions) = key(window).and_then(|k| self.seeds.get(&k)) {
                     // Never claim uniqueness after ignoring a repetitive seed.
@@ -140,7 +146,7 @@ impl<'a> Index<'a> {
         let reverse = reverse_complement(std::str::from_utf8(read).ok()?);
         let mut placements = HashSet::new();
         for (is_reverse, query) in [(false, read), (true, reverse.as_bytes())] {
-            for (block, window) in query.chunks_exact(K).enumerate() {
+            for (block, window) in query.as_chunks::<K>().0.iter().enumerate() {
                 let offset = block * K;
                 let Some(positions) = key(window).and_then(|k| self.seeds.get(&k)) else {
                     continue;

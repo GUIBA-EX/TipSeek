@@ -134,7 +134,9 @@ fn parse_location(raw: &str) -> Option<(Vec<(usize, usize)>, bool)> {
         return None;
     }
     let segments = numbers
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| (pair[0].saturating_sub(1), pair[1]))
         .collect();
     Some((segments, raw.contains("complement")))

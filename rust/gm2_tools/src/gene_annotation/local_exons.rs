@@ -125,7 +125,9 @@ impl<'a> Index<'a> {
             aa.clear();
             aa.extend(
                 dna.as_bytes()[frame..]
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|codon| codon_aa(codon) as u8),
             );
             for i in 0..aa.len().saturating_sub(9) {
@@ -311,7 +313,9 @@ fn supplementary_blocks(
         // Keep synonymous sample bases, never reverse-translate a reference.
         let peptide = &protein[part.target.start..part.target.end];
         if dna.as_bytes()[3 * from..3 * i]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| codon_aa(c) as u8)
             .eq(peptide.iter().copied())
         {
@@ -327,7 +331,7 @@ pub(super) fn recover(
     bases: &mut [u8],
 ) -> Vec<Fragment> {
     let mut fragments = Vec::new();
-    if candidates.is_empty() || !bases.chunks_exact(3).any(|c| c == [0; 3]) {
+    if candidates.is_empty() || !bases.as_chunks::<3>().0.contains(&[0; 3]) {
         return fragments;
     }
     let index = Index::new(protein.as_bytes());
@@ -466,7 +470,9 @@ pub(super) fn short_exons(
                 aa.clear();
                 aa.extend(
                     dna.as_bytes()[f..]
-                        .chunks_exact(3)
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
                         .map(|c| codon_aa(c) as u8),
                 );
                 for i in 0..aa.len().saturating_sub(5) {

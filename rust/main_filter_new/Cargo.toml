@@ -10,6 +10,7 @@ name = "MainFilterNew"
 path = "src/main.rs"
 
 [dependencies]
+tipseek_gzip = { path = "../tipseek_gzip" }
 ahash = "0.8"
 sha2 = "0.10"
 libc = "0.2"

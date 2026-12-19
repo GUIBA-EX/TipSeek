@@ -32,11 +32,13 @@ fn record_width(shift: usize, names: usize, words: usize) -> usize {
     }
 }
 
+pub(super) const MULTIPLIER: u64 = 0x9e3779b97f4a7c15;
+
 // Both xor-shifts and multiplication by an odd number modulo 2^(2k) are
 // bijections. This is a permutation, not a probabilistic key fingerprint.
 #[inline]
-fn permute(key: u64, k: usize) -> u64 {
-    let x = (key ^ (key >> k)).wrapping_mul(0x9e3779b97f4a7c15) & (u64::MAX >> (64 - 2 * k));
+pub(super) fn permute(key: u64, k: usize) -> u64 {
+    let x = (key ^ (key >> k)).wrapping_mul(MULTIPLIER) & (u64::MAX >> (64 - 2 * k));
     x ^ (x >> k)
 }
 
@@ -110,14 +112,16 @@ impl Probes {
         if dna.len() > stride4::MAX_BASES {
             return None;
         }
-        let mut raw = [0; stride4::MAX_KEYS];
-        let n = stride4::windows(dna, index.k, &mut raw)?;
         let tail = dna.len() - index.k;
-        self.keys
-            .extend(raw[..n].iter().enumerate().map(|(i, &v)| Query {
-                key: permute(v, index.k),
-                position: origin + (4 * i).min(tail),
-            }));
+        self.keys.reserve(tail.div_ceil(4) + 1);
+        let mut offset = 0;
+        stride4::generate::<true>(dna, index.k, |key| {
+            self.keys.push(Query {
+                key,
+                position: origin + offset.min(tail),
+            });
+            offset += 4;
+        })?;
         Some(())
     }
 

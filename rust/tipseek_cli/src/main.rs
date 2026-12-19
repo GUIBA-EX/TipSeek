@@ -843,7 +843,10 @@ fn components() -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("GM2_COMPONENT_DIR") {
         return Ok(PathBuf::from(path));
     }
-    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    // macOS can return the cli/tipseek symlink instead of cli/bin/tipseek-rust.
+    let exe = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|e| e.to_string())?;
     Ok(exe
         .parent()
         .ok_or("Cannot locate GeneMiner components")?
@@ -1442,7 +1445,7 @@ fn read_locus_fastq(sample: &Path, locus: &str) -> Result<Vec<(String, String)>,
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let lines = text.lines().collect::<Vec<_>>();
     let mut reads = Vec::new();
-    for record in lines.chunks_exact(4) {
+    for record in lines.as_chunks::<4>().0 {
         let title = record[0]
             .trim_start_matches('@')
             .split_whitespace()

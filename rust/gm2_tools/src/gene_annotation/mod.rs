@@ -520,7 +520,13 @@ pub fn translate_cds(sequence: &str) -> Result<String, TranslationError> {
     if !sequence.len().is_multiple_of(3) {
         return Err(TranslationError::NonTripletLength(sequence.len()));
     }
-    Ok(sequence.as_bytes().chunks_exact(3).map(codon_aa).collect())
+    Ok(sequence
+        .as_bytes()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|codon| codon_aa(codon))
+        .collect())
 }
 
 const fn codon_base(value: u8) -> Option<usize> {

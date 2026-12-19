@@ -57,6 +57,14 @@ For paired FASTQ with GM2 or TSR output and no fallback k, each worker batches u
 
 `ref_reads_count_dict.txt` records reads recruited to each locus in the first pass. It is neither final assembly coverage nor a gene/allele copy-number estimate.
 
+At `-kf 21 -s 4`, CPUs with AVX-512 VBMI, BW and DQ compute eight forward and reverse-complement windows together and select the smaller key for each. Paired batches write permuted keys and positions directly into the query buffer. The AVX2 and scalar paths remain available. All paths use the same v7 dictionary.
+
+## Compressed input
+
+MainFilter, UCE and SCO Sensitive library recruitment share a gzip reader. Native Linux builds look for `/usr/include/isa-l/igzip_lib.h`. For other locations, set `TIPSEEK_ISAL_INCLUDE` to the directory containing `isa-l/` before building. At runtime the reader tries `libisal.so.2`, zlib-ng and system zlib in that order. Set `TIPSEEK_DISABLE_ISAL=1` to skip ISA-L. The MainFilter log names the selected backend. ISA-L supports concatenated members and stops on truncation or a checksum error. Decompression runs in the existing worker.
+
+Developers can use the [optional PGO build](development/pgo.md) to train selected binaries.
+
 ## Cache
 
 Use `--reuse-reference-cache` to reuse a dictionary across runs. For a single gene or exon sample, the filter process prepares the dictionary itself. For multiple samples, TipSeek prepares one dictionary before starting the sample processes. The meaning of `-p` is unchanged.
@@ -93,7 +101,7 @@ The historical MainFilter baseline is maintained upstream and is not bundled in 
 | Multi-locus hits | Multiple container objects and indirection | Locus IDs packed into contiguous `packed_hits` slices. |
 | Reused references | Repeated reference parsing/building | Binary dictionary cache validated by a content SHA-256; safely rebuilt on mismatch. |
 | FASTA/FASTQ parsing | `String`, UTF-8 validation, and uppercase copies | Byte-level `read_until` with reusable line/record buffers; the DNA table accepts both cases. |
-| gzip input | Small default buffers and more FFI/system calls | 1 MiB outer reader and zlib `gzbuffer`; runtime zlib-ng when available, otherwise system zlib. |
+| gzip input | Small default buffers and more FFI/system calls | 1 MiB buffers with ISA-L, zlib-ng or system zlib, according to availability. |
 | Per-locus output | Frequent open/close and global-flush jitter | Persistent file handles, per-locus buffers, high/low-water flushing, a bounded buffer pool, and large-buffer release. |
 | Encoding and logging | Temporary objects and many small writes | Reused text/GM2 scratch buffers and buffered logging. |
 

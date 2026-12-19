@@ -70,7 +70,7 @@ impl<'a> Calls<'a> {
         }
     }
     pub fn fragment(&mut self, id: &'a str, h: &Fragment) {
-        for (i, c) in h.dna.as_bytes().chunks_exact(3).enumerate() {
+        for (i, c) in h.dna.as_bytes().as_chunks::<3>().0.iter().enumerate() {
             let mut mask = [0; 3];
             add_bases(&mut mask, c);
             self.add(id, h.target.start + i, mask);

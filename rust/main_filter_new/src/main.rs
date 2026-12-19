@@ -5,12 +5,12 @@ use ahash::AHashMap;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::env;
-use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
+use tipseek_gzip::{gzip_backend_name, GzipReader, READ_BUFFER_SIZE};
 
 const CACHE_MAGIC: &[u8; 4] = b"GM2K";
 const CACHE_VERSION: u16 = 4;
@@ -19,8 +19,6 @@ const MEBIBYTE_READS: u64 = 1_048_576;
 const TOTAL_BUFFER_BUDGET: usize = 64 * 1024 * 1024;
 const BUFFER_LOW_WATERMARK: usize = TOTAL_BUFFER_BUDGET / 2;
 const MIN_FILE_BUDGET: usize = 128 * 1024;
-// 输入端也留一根粗管子:少喊几次 gzread/read,解压和系统调用的开销摊得更薄。
-const READ_BUFFER_SIZE: usize = 1024 * 1024;
 
 type AppResult<T> = Result<T, String>;
 
@@ -256,184 +254,6 @@ fn parse_args(argv: Vec<String>) -> AppResult<Args> {
     Ok(parsed)
 }
 
-// 系统 zlib 静态链进来,当兜底;zlib-ng 有没有得等运行时探测才知道。
-#[link(name = "z")]
-extern "C" {
-    fn gzopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
-    fn gzread(file: *mut c_void, buffer: *mut c_void, length: u32) -> c_int;
-    fn gzclose(file: *mut c_void) -> c_int;
-    fn gzbuffer(file: *mut c_void, size: c_uint) -> c_int;
-}
-
-type GzOpenFn = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void;
-type GzReadFn = unsafe extern "C" fn(*mut c_void, *mut c_void, u32) -> c_int;
-type GzCloseFn = unsafe extern "C" fn(*mut c_void) -> c_int;
-type GzBufferFn = unsafe extern "C" fn(*mut c_void, c_uint) -> c_int;
-
-#[derive(Clone, Copy)]
-struct ZlibBackend {
-    open: GzOpenFn,
-    read: GzReadFn,
-    close: GzCloseFn,
-    buffer: GzBufferFn,
-    name: &'static str,
-}
-
-fn stock_zlib_backend() -> ZlibBackend {
-    ZlibBackend {
-        open: gzopen,
-        read: gzread,
-        close: gzclose,
-        buffer: gzbuffer,
-        name: "system zlib",
-    }
-}
-
-// 构建时经 pkg-config 确认的原生 zlib-ng 直接链接，避免每次启动再走
-// dlopen/dlsym。保留运行时探测作为可移植的后备路径。
-#[cfg(system_zlib_ng)]
-extern "C" {
-    fn zng_gzopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
-    fn zng_gzread(file: *mut c_void, buffer: *mut c_void, length: u32) -> c_int;
-    fn zng_gzclose(file: *mut c_void) -> c_int;
-    fn zng_gzbuffer(file: *mut c_void, size: c_uint) -> c_int;
-}
-
-#[cfg(system_zlib_ng)]
-fn build_detected_zlib_ng_backend() -> Option<ZlibBackend> {
-    Some(ZlibBackend {
-        open: zng_gzopen,
-        read: zng_gzread,
-        close: zng_gzclose,
-        buffer: zng_gzbuffer,
-        name: "zlib-ng (build detected)",
-    })
-}
-
-#[cfg(not(system_zlib_ng))]
-fn build_detected_zlib_ng_backend() -> Option<ZlibBackend> {
-    None
-}
-
-// dlopen 一个符号,类型对不上就当没找到,不瞎猜。
-#[cfg(unix)]
-/// # Safety
-///
-/// `handle` 必须是仍然有效的 `dlopen` 句柄，且 `F` 必须与 `symbol` 的
-/// 导出 ABI 和函数签名完全一致。调用方在使用返回的函数指针期间保持库已加载。
-unsafe fn dlsym_typed<F: Copy>(handle: *mut c_void, symbol: &str) -> Option<F> {
-    let symbol = CString::new(symbol).ok()?;
-    let pointer = libc::dlsym(handle, symbol.as_ptr());
-    if pointer.is_null() {
-        None
-    } else {
-        Some(std::mem::transmute_copy(&pointer))
-    }
-}
-
-// 运行时找 zlib-ng(原生 API,zng_ 前缀符号):装了就用它的 SIMD 加速解压,
-// 没装、或者库里缺符号,就用上面静态链的系统 zlib,两者对上层完全透明。
-#[cfg(unix)]
-fn detect_zlib_ng() -> Option<ZlibBackend> {
-    const CANDIDATE_LIBRARY_NAMES: &[&str] = &["libz-ng.so.2", "libz-ng.so.1", "libz-ng.so"];
-    for library_name in CANDIDATE_LIBRARY_NAMES {
-        let library_name = CString::new(*library_name).expect("static string contains no NUL");
-        let handle =
-            unsafe { libc::dlopen(library_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if handle.is_null() {
-            continue;
-        }
-        let resolved = unsafe {
-            (
-                dlsym_typed::<GzOpenFn>(handle, "zng_gzopen"),
-                dlsym_typed::<GzReadFn>(handle, "zng_gzread"),
-                dlsym_typed::<GzCloseFn>(handle, "zng_gzclose"),
-                dlsym_typed::<GzBufferFn>(handle, "zng_gzbuffer"),
-            )
-        };
-        if let (Some(open), Some(read), Some(close), Some(buffer)) = resolved {
-            // 故意不 dlclose:句柄要活到进程退出,函数指针才一直有效。
-            return Some(ZlibBackend {
-                open,
-                read,
-                close,
-                buffer,
-                name: "zlib-ng",
-            });
-        }
-        unsafe { libc::dlclose(handle) };
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn detect_zlib_ng() -> Option<ZlibBackend> {
-    None
-}
-
-static ZLIB_BACKEND: std::sync::OnceLock<ZlibBackend> = std::sync::OnceLock::new();
-
-fn zlib_backend() -> ZlibBackend {
-    *ZLIB_BACKEND.get_or_init(|| {
-        build_detected_zlib_ng_backend()
-            .or_else(detect_zlib_ng)
-            .unwrap_or_else(stock_zlib_backend)
-    })
-}
-
-struct GzipReader {
-    handle: *mut c_void,
-    backend: ZlibBackend,
-}
-
-impl GzipReader {
-    fn open(path: &Path) -> io::Result<Self> {
-        let backend = zlib_backend();
-        let path = CString::new(path.to_string_lossy().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))?;
-        let mode = CString::new("rb").expect("static string contains no NUL");
-        let handle = unsafe { (backend.open)(path.as_ptr(), mode.as_ptr()) };
-        if handle.is_null() {
-            Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "cannot open gzip file",
-            ))
-        } else {
-            // 把压缩端缓冲从默认 8KiB 拉大,少喊几次底层 read(2)。
-            // 必须在第一次 gzread 之前调用,失败也无妨,大不了退回默认缓冲区大小。
-            unsafe { (backend.buffer)(handle, READ_BUFFER_SIZE as c_uint) };
-            Ok(Self { handle, backend })
-        }
-    }
-}
-
-impl Read for GzipReader {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        let size = buffer.len().min(c_int::MAX as usize) as u32;
-        let result = unsafe { (self.backend.read)(self.handle, buffer.as_mut_ptr().cast(), size) };
-        if result < 0 {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "gzip decompression failed",
-            ))
-        } else {
-            Ok(result as usize)
-        }
-    }
-}
-
-impl Drop for GzipReader {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            unsafe { (self.backend.close)(self.handle) };
-        }
-    }
-}
-
-// 看文件头认 gzip，比光瞅后缀靠谱点儿。
 fn is_gzip(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
@@ -2152,7 +1972,7 @@ fn run(args: Args) -> AppResult<()> {
         .chain(args.q2.iter())
         .any(|path| is_gzip(path))
     {
-        logger.log(&format!("Gzip backend: {}.", zlib_backend().name));
+        logger.log(&format!("Gzip backend: {}.", gzip_backend_name()));
     }
     if args.mode == 3 {
         let filter_started = Instant::now();

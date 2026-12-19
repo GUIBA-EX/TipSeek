@@ -357,7 +357,7 @@ impl<'a> Assembler<'a> {
             }
             let start = first * 3 + trim;
             let mut called = 0;
-            for (k, codon) in seq[trim..].chunks_exact_mut(3).enumerate() {
+            for (k, codon) in seq[trim..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
                 let pos = start / 3 + k;
                 if self.missing[pos] {
                     called += 3;
