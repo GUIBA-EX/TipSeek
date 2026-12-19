@@ -9,7 +9,20 @@ scripts/build_pgo.sh MainFilterNew -- bash train.sh
 
 The script builds the named Cargo binaries with instrumentation, runs the supplied command from the repository root, merges the profiles and rebuilds with profile feedback. Its last line gives the output directory under `target/pgo/run.*/`. Each run has its own profile and target directory. It leaves `cli/` and the ordinary release build untouched. Set `LLVM_PROFDATA` to the absolute path of a matching executable if the toolchain component is installed separately.
 
-## Example training command
+## Gene and Exon assembly
+
+Use a separate training sample that has already completed Refilter. Set `PANEL` to the matching FASTA reference directory and `SAMPLE` to the sample directory containing `filtered/`. For TSR, retain both `filtered/reads.keep` and `filtered_pe/reads.tsr`. Per-family FASTQ or FASTA files in `filtered/` are also supported.
+
+```bash
+scripts/build_pgo.sh main_assembler_original -- \
+  python3 scripts/train_assembler_pgo.py "$PANEL" "$SAMPLE" --mode exon
+```
+
+The trainer uses a temporary output directory, so existing results cannot cause loci to be skipped. It runs one process with automatic k selection, bounds 21 and 51, and the Exon exhaustive seed option. Use `--mode gene` for the bounded reference-guided search. Adjust `--k-min` and `--k-max` for a different training workload. A run with no contigs fails the build. The trainer prints no sample sequences.
+
+The resulting binary is named `main_assembler_original`. To test through the CLI, copy a built `cli/bin/` directory to a temporary directory, replace only `main_assembler-original-rust` in that copy, and point `GM2_COMPONENT_DIR` at the copy for that invocation. Compare against an ordinary release on independent input. The dedicated UCE assembler is a separate binary.
+
+## MainFilter training
 
 Save the following as `train.sh`. Export `PANEL`, `R1` and `R2` with paths to a representative panel and a paired FASTQ training sample. Use the same k, step size and read storage as the intended workload.
 

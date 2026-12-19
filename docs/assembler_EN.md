@@ -18,6 +18,10 @@ The three modes share an evidence-first principle, but they are not presets of o
 
 The gene assembler extends the highest-weight edge first and keeps alternatives for bounded backtracking. It retains up to three candidates per side before combining and scoring them. `gene` builds family summaries from those candidates; `exon` derives proteins from coding nucleotide baits by default, then adds miniprot annotation and structural validation. External `.faa` references are optional. Use `--reuse-reference-cache` to reuse the validated reference k-mer cache. Candidate resolution is documented in the [gene workflow guide](gene_EN.md); exon-model QC and N-padding are documented in the [exon annotation guide](exon_EN.md).
 
+During graph construction, each read contributes at most one count to each destination k-mer. The assembler merges incoming edges from both orientations and sorts only the keys first seen in that read. This preserves node and seed order. Loci whose read count or directed edge bound reaches the 32-bit limit use the original sorted-edge path with native-width ranks. Each sample still uses one assembly process.
+
+Set `TIPSEEK_ASSEMBLER_PROFILE=1` to print cumulative stage times in seconds. The traversal time excludes support scoring. For optional profile-guided builds, see the [assembler training guide](development/pgo.md#gene-and-exon-assembly).
+
 ## UCE read routes: `ucefilter` and main + re
 
 The default UCE route is:

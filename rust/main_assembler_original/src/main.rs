@@ -40,13 +40,26 @@ struct RefInfo {
 }
 
 #[derive(Debug, Clone)]
-struct KmerInfo {
+struct KmerInfo<Rank = u32> {
     depth: u32,
     position: u16,
     reverse: bool,
     ref_depth: u32,
-    insertion_order: usize,
+    insertion_order: Rank,
     incoming: u8,
+}
+
+impl<Rank> KmerInfo<Rank> {
+    fn new(insertion_order: Rank) -> Self {
+        Self {
+            depth: 0,
+            position: 1023,
+            reverse: true,
+            ref_depth: 0,
+            insertion_order,
+            incoming: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -713,7 +726,7 @@ fn make_reads_dict(reads: &[String]) -> (AHashMap<String, u32>, usize) {
     }
     (slices, slice_len)
 }
-trait GraphKey: Copy + Eq + std::hash::Hash + Into<u128> {
+trait GraphKey: Copy + Ord + std::hash::Hash + Into<u128> {
     fn from_kmer(key: u128) -> Self;
 }
 
@@ -730,10 +743,8 @@ impl GraphKey for u128 {
     }
 }
 
-type Graph<K> = AHashMap<K, KmerInfo>;
+type Graph<K, Rank = u32> = AHashMap<K, KmerInfo<Rank>>;
 
-// Sort by destination k-mer, then by preceding base. This preserves the
-// historical per-read insertion order and keeps all incoming edge evidence.
 // A (k+1)-mer needs up to 128 bits even when the node key fits in 64 bits.
 fn read_edges(seq: &[u8], k: usize, edges: &mut Vec<u128>) {
     edges.clear();
@@ -755,42 +766,84 @@ fn read_edges(seq: &[u8], k: usize, edges: &mut Vec<u128>) {
         forward = ((forward << 2) & mask) | next;
         edges.push((forward << 2) | predecessor);
     }
-    edges.sort_unstable();
 }
 
-fn make_graph<K: GraphKey>(reads: &[String], k: usize) -> Graph<K> {
-    let _timer = profile::start(Stage::Graph);
+// The number of directed edge observations bounds the number of distinct
+// nodes. Saturation must select the wide path even on 32-bit targets.
+fn compact_capacity(read_count: usize, edges: usize) -> Option<usize> {
+    let limit = u32::MAX as usize;
+    (read_count < limit && edges < limit).then_some(edges / 4)
+}
+
+fn compact_graph<K: GraphKey>(reads: &[String], k: usize) -> Option<Graph<K>> {
     let estimated = reads
         .iter()
-        .map(|read| read.len().saturating_sub(k))
-        .sum::<usize>()
+        .fold(0usize, |total, read| {
+            total.saturating_add(read.len().saturating_sub(k))
+        })
         .saturating_mul(2);
-    let mut insertion_order = 0usize;
-    let mut graph = Graph::<K>::with_capacity(estimated / 4);
+    let mut graph = Graph::<K>::with_capacity(compact_capacity(reads.len(), estimated)?);
+    let mut edges = Vec::new();
+    let mut fresh = Vec::new();
+    let mut order = 0u32;
+    let mut stamp = 0u32;
+    for read in reads {
+        // Both counters fit by the bounds above. Zero denotes an unseen read.
+        stamp += 1;
+        read_edges(read.as_bytes(), k, &mut edges);
+        fresh.clear();
+        for &edge in &edges {
+            let key = K::from_kmer(edge >> 2);
+            let node = graph.entry(key).or_insert_with(|| {
+                fresh.push(key);
+                KmerInfo::new(0)
+            });
+            // Reference projection starts only after graph construction. Use
+            // that slot for the last read that contributed depth, not a flag
+            // per edge: both orientations of a read share the same stamp.
+            if node.ref_depth != stamp {
+                node.ref_depth = stamp;
+                node.depth += 1;
+            }
+            node.incoming |= 1 << (edge & 3);
+        }
+        // Historically each read inserted its destinations in numeric order.
+        // Existing nodes cannot change rank. Only the new keys need sorting.
+        fresh.sort_unstable();
+        for key in &fresh {
+            graph.get_mut(key).expect("new graph node").insertion_order = order;
+            order += 1;
+        }
+    }
+    for node in graph.values_mut() {
+        node.ref_depth = 0;
+    }
+    Some(graph)
+}
+
+// Very large loci retain the original sorted-edge algorithm and usize ranks.
+// Grow on demand: reserving a fraction of a saturated bound can itself overflow.
+fn wide_graph<K: GraphKey>(reads: &[String], k: usize) -> io::Result<Graph<K, usize>> {
+    let mut graph = Graph::<K, usize>::new();
     let mut edges = Vec::new();
     for read in reads {
         read_edges(read.as_bytes(), k, &mut edges);
+        edges.sort_unstable();
         for group in edges.chunk_by(|a, b| a >> 2 == b >> 2) {
-            let key = group[0] >> 2;
-            let entry = graph.entry(K::from_kmer(key)).or_insert_with(|| {
-                let info = KmerInfo {
-                    depth: 0,
-                    position: 1023,
-                    reverse: true,
-                    ref_depth: 0,
-                    insertion_order,
-                    incoming: 0,
-                };
-                insertion_order += 1;
-                info
-            });
-            entry.depth += 1;
+            let order = graph.len();
+            let node = graph
+                .entry(K::from_kmer(group[0] >> 2))
+                .or_insert_with(|| KmerInfo::new(order));
+            node.depth = node
+                .depth
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("k-mer depth exceeds u32 capacity"))?;
             for edge in group {
-                entry.incoming |= 1 << (edge & 3);
+                node.incoming |= 1 << (edge & 3);
             }
         }
     }
-    graph
+    Ok(graph)
 }
 
 /// 按上游 `Calculate_Kmer_Size` 的统计规则选自动 k；输入正是 reads_dict 的键。
@@ -951,8 +1004,8 @@ fn quartile(values: &[u32]) -> Option<(f64, f64, f64, u32)> {
     ))
 }
 
-fn walk_graph<K: GraphKey>(
-    graph: &Graph<K>,
+fn walk_graph<K: GraphKey, Rank>(
+    graph: &Graph<K, Rank>,
     seed: u128,
     k: usize,
     mut iteration: usize,
@@ -1099,10 +1152,10 @@ fn support_span(sequence: &str, slice_len: usize, reads: &AHashMap<String, u32>)
     (total, right.saturating_sub(left))
 }
 
-struct ContigSearch<'a, K> {
+struct ContigSearch<'a, K, Rank> {
     reads: &'a AHashMap<String, u32>,
     slice_len: usize,
-    graph: &'a Graph<K>,
+    graph: &'a Graph<K, Rank>,
     seed: u128,
     k: usize,
     cov_min: f64,
@@ -1113,8 +1166,8 @@ struct ContigSearch<'a, K> {
 // Unanchored recovery emits only unambiguous graph paths. It must not spend
 // thousands of branch combinations inventing repeat traversals without a reference
 // anchor. Branch boundaries remain separate candidates for annotation/read audit.
-fn get_unanchored_contig<K: GraphKey>(
-    search: ContigSearch<'_, K>,
+fn get_unanchored_contig<K: GraphKey, Rank>(
+    search: ContigSearch<'_, K, Rank>,
     require_observed: bool,
 ) -> (Vec<Candidate>, AHashSet<u128>, i32) {
     let ContigSearch {
@@ -1201,7 +1254,9 @@ fn get_unanchored_contig<K: GraphKey>(
     (vec![candidate], used, position)
 }
 
-fn get_contigs<K: GraphKey>(search: ContigSearch<'_, K>) -> (Vec<Candidate>, AHashSet<u128>, i32) {
+fn get_contigs<K: GraphKey, Rank>(
+    search: ContigSearch<'_, K, Rank>,
+) -> (Vec<Candidate>, AHashSet<u128>, i32) {
     let ContigSearch {
         reads,
         slice_len,
@@ -1272,11 +1327,11 @@ fn get_contigs<K: GraphKey>(search: ContigSearch<'_, K>) -> (Vec<Candidate>, AHa
     (candidates, used, pos)
 }
 
-fn write_trace<K: GraphKey>(
+fn write_trace<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
     trace_root: &Path,
     key: &str,
-    graph: &Graph<K>,
-    seeds: &[(u128, u32, u16, u32, usize)],
+    graph: &Graph<K, Rank>,
+    seeds: &[(u128, u32, u16, u32, Rank)],
 ) -> io::Result<()> {
     let trace_dir = trace_root.join(key);
     fs::create_dir_all(&trace_dir)?;
@@ -1429,8 +1484,8 @@ fn process_locus(
 
 // Without a persistent dictionary, project the reference directly onto the
 // read graph. Reference-only nodes were never eligible for graph traversal.
-fn project_reference<K: GraphKey>(
-    graph: &mut Graph<K>,
+fn project_reference<K: GraphKey, Rank>(
+    graph: &mut Graph<K, Rank>,
     path: &Path,
     k: usize,
     cache: Option<&Path>,
@@ -1465,8 +1520,28 @@ fn assemble_locus<K: GraphKey>(
     slice_len: usize,
     k: usize,
 ) -> io::Result<(String, String, u32)> {
-    let mut graph = make_graph::<K>(&raw_reads, k);
-    drop(raw_reads);
+    let timer = profile::start(Stage::Graph);
+    if let Some(graph) = compact_graph::<K>(&raw_reads, k) {
+        drop(timer);
+        drop(raw_reads);
+        assemble_graph(args, key, ref_path, graph, reads, slice_len, k)
+    } else {
+        let graph = wide_graph::<K>(&raw_reads, k)?;
+        drop(timer);
+        drop(raw_reads);
+        assemble_graph(args, key, ref_path, graph, reads, slice_len, k)
+    }
+}
+
+fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
+    args: &Args,
+    key: &str,
+    ref_path: &Path,
+    mut graph: Graph<K, Rank>,
+    reads: &AHashMap<String, u32>,
+    slice_len: usize,
+    k: usize,
+) -> io::Result<(String, String, u32)> {
     let ref_count =
         project_reference(&mut graph, ref_path, k, args.reference_cache_dir.as_deref())?;
     let best_path = args.output.join("results").join(format!("{key}.fasta"));
@@ -1693,6 +1768,34 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn make_graph<K: GraphKey>(reads: &[String], k: usize) -> Graph<K> {
+        compact_graph(reads, k).expect("small fixture")
+    }
+
+    #[test]
+    fn compact_rank_and_stamp_bounds() {
+        assert_eq!(std::mem::size_of::<KmerInfo>(), 16);
+        assert_eq!(compact_capacity(100, 1025), Some(256));
+        let limit = u32::MAX as usize;
+        assert_eq!(
+            compact_capacity(limit - 1, limit - 1),
+            Some((limit - 1) / 4)
+        );
+        assert_eq!(compact_capacity(limit, 10), None);
+        assert_eq!(compact_capacity(10, limit), None);
+        assert_eq!(compact_capacity(10, usize::MAX), None);
+    }
+
+    #[test]
+    fn one_depth_per_read_keeps_all_predecessors_and_resets_stamps() {
+        let reads = ["AACACGACTAC".to_owned(), "GAC".to_owned(), "A".to_owned()];
+        let graph = make_graph::<u64>(&reads, 2);
+        let node = &graph[&(encode(b"AC").unwrap() as u64)];
+        assert_eq!(node.depth, 2);
+        assert_eq!(node.incoming, 0b1111);
+        assert!(graph.values().all(|n| n.ref_depth == 0));
+    }
+
     #[test]
     fn canonical_auto_k_counts_match_explicit_strands() {
         let read = "AAAACGTCTAGGTGTGCCCCAAAACGTCCGATATCGGTCCACTGGTGGCGATGTCGATAGTACT";
@@ -1772,15 +1875,27 @@ mod tests {
                     node.2 |= mask;
                 }
             }
-            fn snapshot<K: GraphKey>(graph: Graph<K>) -> BTreeMap<u128, (u32, usize, u8)> {
+            fn snapshot<K: GraphKey, R: TryInto<usize> + std::fmt::Debug>(
+                graph: Graph<K, R>,
+            ) -> BTreeMap<u128, (u32, usize, u8)>
+            where
+                R::Error: std::fmt::Debug,
+            {
                 graph
                     .into_iter()
-                    .map(|(key, n)| (key.into(), (n.depth, n.insertion_order, n.incoming)))
+                    .map(|(key, n)| {
+                        (
+                            key.into(),
+                            (n.depth, n.insertion_order.try_into().unwrap(), n.incoming),
+                        )
+                    })
                     .collect()
             }
             assert_eq!(snapshot(make_graph::<u128>(&reads, k)), expected);
+            assert_eq!(snapshot(wide_graph::<u128>(&reads, k).unwrap()), expected);
             if k <= 32 {
                 assert_eq!(snapshot(make_graph::<u64>(&reads, k)), expected);
+                assert_eq!(snapshot(wide_graph::<u64>(&reads, k).unwrap()), expected);
             }
         }
     }

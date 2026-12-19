@@ -18,6 +18,10 @@ Assembler 将招募后的逐 locus reads 组装为 contig。应按生物学目�
 
 gene assembler 优先延伸权重最高的边，并保留其他分支用于有限回溯。每侧最多保留三条候选，再组合和评分。`gene` 据此生成 family 汇总；`exon` 默认从 coding 核酸 bait 推导蛋白，再增加 miniprot 注释与结构验证，外部 `.faa` 仅为可选覆盖。`--reuse-reference-cache` 可复用经过校验的参考 k-mer cache。候选解析见 [gene 工作流说明](gene_ZH.md)，exon 模型 QC 与补 N 见 [exon 注释说明](exon_ZH.md)。
 
+建图时，每条读段对同一目标 k-mer 最多贡献一次深度。组装器合并正反两条链的入边，只排序本条读段中首次出现的节点，从而保留原有的节点和种子顺序。读段数或有向边数上界达到 32 位限制时，该家族自动使用原有的全边排序和平台原生宽度的序号。每个样本仍由一个进程组装。
+
+设置 `TIPSEEK_ASSEMBLER_PROFILE=1` 可查看各阶段的累计耗时，单位为秒。路径遍历耗时已扣除支持度计算。可选的 PGO 构建方法见[组装器训练指南](development/pgo.md#gene-and-exon-assembly)。
+
 ## UCE reads 路径：`ucefilter` 与 main + re
 
 默认 UCE 路径为：

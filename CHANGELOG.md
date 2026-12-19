@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.13 — Faster Gene and Exon assembly
+
+- The Gene and Exon assembler sorts only newly discovered k-mers per read. It counts each destination once per read and retains all incoming edges and the original seed ordering.
+- Compact nodes use 16 bytes of metadata on x86-64. Loci that exceed the compact bounds automatically use native-width ranks and the original sorted-edge algorithm.
+- Sample scheduling, assembly rules, file formats and the dedicated UCE assembler are unchanged.
+- The [optional PGO trainer](docs/development/pgo.md#gene-and-exon-assembly) can use an independent filtered sample. The Linux release uses the ordinary optimized build without PGO.
+
 ## v1.7.12 — MainFilter V3 P1
 
 - MainFilter generates eight overlapping 21-mers per batch on AVX-512 VBMI/BW/DQ CPUs at stride four. Paired queries receive the permuted keys directly. The v7 dictionary and existing CPU fallbacks remain compatible.
