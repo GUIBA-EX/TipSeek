@@ -586,7 +586,7 @@ pub(super) fn recover_with_reads(
                             format!("{controls}\u{0}{replay_audit}"),
                         ));
                         let count = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                        if count % 100 == 0 || count == jobs.len() {
+                        if count.is_multiple_of(100) || count == jobs.len() {
                             eprintln!("SCO cache recovery completed {count}/{}", jobs.len());
                         }
                     }

@@ -1528,7 +1528,7 @@ mod tests {
             );
             let proteins = BTreeMap::from([("p".into(), "AAA".into())]);
             assert_eq!(
-                reconstruct_projected(&[m.clone()], &proteins, Some("p"))
+                reconstruct_projected(std::slice::from_ref(&m), &proteins, Some("p"))
                     .unwrap()
                     .sequence,
                 recover(&[m], 3).sequence

@@ -9,7 +9,7 @@
 [![CI](https://github.com/GUIBA-EX/TipSeek/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/GUIBA-EX/TipSeek/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/GUIBA-EX/TipSeek/actions/workflows/codeql.yml/badge.svg?branch=master)](https://github.com/GUIBA-EX/TipSeek/actions/workflows/codeql.yml)
 [![Latest release](https://img.shields.io/github/v/release/GUIBA-EX/TipSeek?display_name=tag)](https://github.com/GUIBA-EX/TipSeek/releases/latest)
-[![MSRV: 1.87](https://img.shields.io/badge/MSRV-1.87-orange)](rust-toolchain.toml)
+[![MSRV: 1.87](https://img.shields.io/badge/MSRV-1.87-orange)](Cargo.toml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 [English](README.md) · **中文** · [下载](https://github.com/GUIBA-EX/TipSeek/releases/latest) · [使用手册](manual/ZH_CN/command_line.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/GUIBA-EX/TipSeek/issues)
@@ -32,25 +32,27 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ### Linux x86_64 预编译版
 
-[v1.7.10 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
+[v1.7.11 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.11) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/tipseek` 与 `cli/bin/` 的相对位置。
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.10/TipSeek-v1.7.10-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.10-linux-x86_64.tar.gz
-cd TipSeek-v1.7.10-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.11/TipSeek-v1.7.11-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.11-linux-x86_64.tar.gz
+cd TipSeek-v1.7.11-linux-x86_64
 cli/tipseek --version
 ```
 
 ### 从源码编译
 
-安装 Git、Rust 1.87（含 Cargo）、C/C++ 编译器及 zlib 开发包。仓库中的工具链配置已指定 Rust 版本。
+安装 Git、C/C++ 编译器和 zlib 开发包，并通过 rustup 安装 Rust。开发分支默认使用 Rust 1.100.1，最低支持 Rust 1.87。按下例编译已发布版本时，rustup 会使用对应标签指定的工具链。
 
 ```bash
-git clone --branch v1.7.10 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.11 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
 ```
+
+使用 16 至 32 的 k 值时，[MainFilter V3](docs/filter_ZH.md#缓存) 会自动重建旧字典。交替使用不同版本时，建议分开存放缓存。
 
 TipSeek 运行时无需 Python。部分工作流会调用外部工具，所需软件见[命令行指南](manual/ZH_CN/command_line.md)。
 
@@ -160,7 +162,7 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 
 请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.10) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10).
+> TipSeek contributors (2026). *TipSeek* (v1.7.11) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.11).
 
 ## 致谢与许可
 

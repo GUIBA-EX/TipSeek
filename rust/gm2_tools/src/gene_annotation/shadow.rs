@@ -85,7 +85,9 @@ pub fn execute(
             let remaining = timeout.saturating_sub(start.elapsed());
             let millis = remaining
                 .as_millis()
-                .saturating_add(u128::from(remaining.subsec_nanos() % 1_000_000 != 0))
+                .saturating_add(u128::from(
+                    !remaining.subsec_nanos().is_multiple_of(1_000_000),
+                ))
                 .min(i32::MAX as u128) as i32;
             let mut event = libc::pollfd {
                 fd: fd.as_raw_fd(),

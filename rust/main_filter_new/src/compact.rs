@@ -5,13 +5,32 @@
 use super::*;
 use memmap2::Mmap;
 
-pub(super) const VERSION: u16 = 5;
+pub(super) const VERSION: u16 = 7;
 const HEADER: usize = 44;
 const FOOTER: usize = 12;
 const MULTI: u32 = 1 << 31;
 const SHARD_BITS: usize = 12;
 const INVALID: &str = "invalid compact dictionary";
 const TOO_LARGE: &str = "compact dictionary exceeds 32-bit record or hit offsets";
+
+// One cache line: base (4), zero start and six cumulative ends (7),
+// padding (5), then six aligned 64-bit signatures. If any group exceeds
+// 255 records, use absolute offsets and the same signatures throughout.
+const GROUP: usize = 6;
+const SIG_BASE: usize = 16;
+const WIDE_STRIDE: usize = 12;
+const WIDE: u32 = 1 << 31;
+
+fn record_width(shift: usize, names: usize, words: usize) -> usize {
+    // Low bits: exact suffix. Next bit: shared list flag. Remaining
+    // bits: reference ID or word offset. Use the full record for long keys.
+    let payload = names.max(words).saturating_sub(1);
+    let bits = (usize::BITS - payload.leading_zeros()) as usize;
+    match (shift + 1 + bits).div_ceil(8) {
+        n @ 1..=8 => n,
+        _ => 12,
+    }
+}
 
 // Both xor-shifts and multiplication by an odd number modulo 2^(2k) are
 // bijections. This is a permutation, not a probabilistic key fingerprint.
@@ -22,9 +41,11 @@ fn permute(key: u64, k: usize) -> u64 {
 }
 
 #[inline]
-fn signature(key: u64) -> u32 {
+fn signature(key: u64) -> u64 {
+    // Four six-bit slices select bits in the same word. Collisions only
+    // trigger extra exact comparisons, never a match on their own.
     let h = (key as u32).wrapping_mul(0x9e3779b9);
-    (1 << (h >> 27)) | (1 << ((h >> 22) & 31))
+    (1 << (h >> 26)) | (1 << ((h >> 20) & 63)) | (1 << ((h >> 14) & 63)) | (1 << ((h >> 8) & 63))
 }
 
 #[derive(Debug)]
@@ -36,11 +57,19 @@ pub(super) struct Index {
     width: usize,
     lists: usize,
     directory: usize,
+    wide: bool,
+    suffix_mask: u64,
+    value_mask: u32,
 }
 
 #[inline]
 fn word(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+#[inline]
+fn double_word(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 #[inline]
@@ -55,25 +84,159 @@ fn prefetch(data: &[u8], offset: usize) {
     let _ = (data, offset);
 }
 
+// Hold several independent reads while their directory cache lines arrive.
+// A partial or ambiguous read always falls back as a whole fragment.
+#[derive(Default)]
+pub(super) struct Probes {
+    keys: Vec<Query>,
+    matches: Vec<(u64, usize, (usize, usize))>,
+}
+
+struct Query {
+    key: u64,
+    position: usize,
+}
+
+impl Probes {
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.matches.clear();
+    }
+
+    fn append(&mut self, index: &Index, dna: &[u8], origin: usize) -> Option<()> {
+        if dna.len() < index.k {
+            return Some(());
+        }
+        if dna.len() > stride4::MAX_BASES {
+            return None;
+        }
+        let mut raw = [0; stride4::MAX_KEYS];
+        let n = stride4::windows(dna, index.k, &mut raw)?;
+        let tail = dna.len() - index.k;
+        self.keys
+            .extend(raw[..n].iter().enumerate().map(|(i, &v)| Query {
+                key: permute(v, index.k),
+                position: origin + (4 * i).min(tail),
+            }));
+        Some(())
+    }
+
+    pub fn add_pair(
+        &mut self,
+        index: &Index,
+        a: &[u8],
+        b: &[u8],
+    ) -> Option<std::ops::Range<usize>> {
+        let start = self.keys.len();
+        if self.append(index, a, 0).is_none() || self.append(index, b, a.len() + index.k).is_none()
+        {
+            self.keys.truncate(start);
+            return None;
+        }
+        Some(start..self.keys.len())
+    }
+
+    // Close the batch only between fragments. Read lengths and the number
+    // of eligible windows determine how many pairs fit the lookahead.
+    pub fn full(&self, index: &Index) -> bool {
+        let limit = if index.len() >= 1 << 20 { 256 } else { 128 };
+        self.keys.len() >= limit
+    }
+
+    pub fn probe_batch<'a>(
+        &mut self,
+        index: &Index,
+        ranges: impl Iterator<Item = &'a mut std::ops::Range<usize>>,
+    ) {
+        // All six signatures in a compact group live on the same line.
+        // Prefetch its base without computing the individual slot twice.
+        for q in &self.keys {
+            let bucket = (q.key >> index.shift) as usize;
+            let offset = if index.wide {
+                bucket * WIDE_STRIDE + 4
+            } else {
+                bucket / GROUP * 64
+            };
+            prefetch(&index.data, index.directory + offset);
+        }
+        for range in ranges {
+            let start = self.matches.len();
+            for q in &self.keys[range.clone()] {
+                if let Some(bounds) = index.candidate(q.key) {
+                    self.matches.push((q.key, q.position, bounds));
+                }
+            }
+            *range = start..self.matches.len();
+        }
+    }
+
+    pub fn collect(
+        &self,
+        index: &Index,
+        range: std::ops::Range<usize>,
+        collector: &mut HitCollector,
+    ) {
+        collector.required_span = collector.minimum_span.saturating_sub(index.k);
+        for &(key, pos, bounds) in &self.matches[range] {
+            collector.position = pos;
+            index.collect_bucket(key, bounds, collector);
+        }
+        collector.filter_span(index.k);
+    }
+}
+
 impl Index {
     pub(super) fn len(&self) -> usize {
         self.count
     }
 
     #[inline]
-    pub(super) fn collect(&self, key: u64, collector: &mut HitCollector) {
-        let key = permute(key, self.k);
-        let bucket = self.directory + ((key >> self.shift) as usize) * 8;
-        let data = &self.data[..];
-        let sig = signature(key);
-        if word(data, bucket + 4) & sig != sig {
-            return;
+    fn signature_pos(&self, key: u64) -> usize {
+        let bucket = (key >> self.shift) as usize;
+        if self.wide {
+            self.directory + bucket * WIDE_STRIDE + 4
+        } else {
+            self.directory + bucket / GROUP * 64 + SIG_BASE + bucket % GROUP * 8
         }
-        self.collect_bucket(key, bucket, collector);
     }
 
-    // Issue independent directory loads before following any list pointers.
-    // Keep the original probe order, including the off-grid terminal window.
+    #[inline]
+    fn bounds(&self, pos: usize) -> (usize, usize) {
+        if self.wide {
+            return (
+                word(&self.data, pos - 4) as usize,
+                word(&self.data, pos + 8) as usize,
+            );
+        }
+        let line = pos & !63;
+        let i = (pos - line - SIG_BASE) / 8;
+        let base = word(&self.data, line) as usize;
+        (
+            base + self.data[line + 4 + i] as usize,
+            base + self.data[line + 5 + i] as usize,
+        )
+    }
+
+    #[inline]
+    fn candidate(&self, key: u64) -> Option<(usize, usize)> {
+        let pos = self.signature_pos(key);
+        let sig = signature(key);
+        if double_word(&self.data, pos) & sig != sig {
+            return None;
+        }
+        let bounds = self.bounds(pos);
+        prefetch(&self.data, HEADER + bounds.0 * self.width);
+        Some(bounds)
+    }
+
+    #[inline]
+    pub(super) fn collect(&self, key: u64, collector: &mut HitCollector) {
+        let key = permute(key, self.k);
+        if let Some(bounds) = self.candidate(key) {
+            self.collect_bucket(key, bounds, collector);
+        }
+    }
+
     pub(super) fn collect_stride4(
         &self,
         keys: &mut [u64],
@@ -82,47 +245,43 @@ impl Index {
     ) {
         for key in keys.iter_mut() {
             *key = permute(*key, self.k);
-            prefetch(
-                &self.data,
-                self.directory + ((*key >> self.shift) as usize) * 8,
-            );
+            prefetch(&self.data, self.signature_pos(*key));
         }
-        let mut candidates = [0u8; stride4::MAX_KEYS];
+        // Keep the single-read path pipelined for text output, fallback
+        // panels and pairs in which only one mate fits the fast path.
+        let mut candidates = [(0, (0, 0)); stride4::MAX_KEYS];
         let mut n = 0;
         for (i, &key) in keys.iter().enumerate() {
-            let bucket = self.directory + ((key >> self.shift) as usize) * 8;
-            let sig = signature(key);
-            if word(&self.data, bucket + 4) & sig == sig {
-                prefetch(
-                    &self.data,
-                    HEADER + word(&self.data, bucket) as usize * self.width,
-                );
-                candidates[n] = i as u8;
+            if let Some(bounds) = self.candidate(key) {
+                candidates[n] = (i, bounds);
                 n += 1;
             }
         }
-        for &i in &candidates[..n] {
-            let key = keys[i as usize];
-            let bucket = self.directory + ((key >> self.shift) as usize) * 8;
-            collector.position = collector.origin + (i as usize * 4).min(tail);
-            self.collect_bucket(key, bucket, collector);
+        for &(i, bounds) in &candidates[..n] {
+            collector.position = collector.origin + (i * 4).min(tail);
+            self.collect_bucket(keys[i], bounds, collector);
         }
     }
 
     #[inline]
-    fn collect_bucket(&self, key: u64, bucket: usize, collector: &mut HitCollector) {
+    fn collect_bucket(&self, key: u64, (start, end): (usize, usize), collector: &mut HitCollector) {
         let data = &self.data[..];
-        let start = word(data, bucket) as usize;
-        let end = word(data, bucket + 8) as usize;
-        for i in start..end {
-            let pos = HEADER + i * self.width;
-            if word(data, pos) != key as u32 {
+        let suffix = key & self.suffix_mask;
+        // Check the byte range once. The seven trailing bytes allow the last
+        // packed record to be read as a word even at the end of the table.
+        // They belong to padding, subsequent records, lists or the directory.
+        let mut records = &data[HEADER + start * self.width..HEADER + end * self.width + 7];
+        while records.len() >= 8 {
+            let packed = double_word(records, 0);
+            if packed & self.suffix_mask != suffix {
+                records = &records[self.width..];
                 continue;
             }
-            if self.width == 12 && word(data, pos + 4) != (key >> 32) as u32 {
-                continue;
-            }
-            let value = word(data, pos + self.width - 4);
+            let value = if self.width == 12 {
+                word(records, 8)
+            } else {
+                (((packed >> self.shift) as u32) & self.value_mask).rotate_right(1)
+            };
             if value & MULTI == 0 {
                 collector.mark(value as usize);
             } else {
@@ -159,22 +318,30 @@ pub(super) fn load(
     let footer = data.len() - 32 - FOOTER;
     let count = word(&data, footer) as usize;
     let words = word(&data, footer + 4) as usize;
-    let bits = word(&data, footer + 8) as usize;
-    if bits > 30 || bits >= 2 * k {
+    let layout = word(&data, footer + 8);
+    let bits = (layout & !WIDE) as usize;
+    let wide = layout & WIDE != 0;
+    if bits == 0 || bits > 30 || bits >= 2 * k {
         return Err(INVALID.into());
     }
     let shift = 2 * k - bits;
-    let width = if shift <= 32 { 8 } else { 12 };
+    let width = record_width(shift, names.len(), words);
     let lists = HEADER
         .checked_add(count.checked_mul(width).ok_or(INVALID)?)
         .ok_or(INVALID)?;
     let directory = lists
         .checked_add(words.checked_mul(4).ok_or(INVALID)?)
         .ok_or(INVALID)?;
-    let dir_bytes = ((1usize << bits) + 1).checked_mul(8).ok_or(INVALID)?;
+    let directory = directory.checked_next_multiple_of(64).ok_or(INVALID)?;
+    let n = 1usize << bits;
+    let dir_bytes = if wide {
+        (n + 1).checked_mul(WIDE_STRIDE)
+    } else {
+        n.div_ceil(GROUP).checked_mul(64)
+    }
+    .ok_or(INVALID)?;
     if directory.checked_add(dir_bytes) != Some(footer)
         || word(&data, directory) != 0
-        || word(&data, footer - 8) as usize != count
         || Sha256::digest(&data[..footer + FOOTER])[..] != data[footer + FOOTER..]
     {
         return Err(INVALID.into());
@@ -187,7 +354,17 @@ pub(super) fn load(
         width,
         lists,
         directory,
+        wide,
+        suffix_mask: (1u64 << shift) - 1,
+        value_mask: u32::MAX >> (32 - (width * 8 - shift).min(32)),
     };
+    if mapped
+        .bounds(mapped.signature_pos(((n - 1) as u64) << shift))
+        .1
+        != count
+    {
+        return Err(INVALID.into());
+    }
     let mut index = KmerIndex::new(k, names);
     index.store = KmerStore::Mapped(mapped);
     Ok(index)
@@ -265,8 +442,26 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
         return Err(TOO_LARGE.into());
     }
     let shift = 2 * k - bits;
-    let mut buckets = vec![[0u32; 2]; (1 << bits) + 1];
-    let mut hits = Vec::<u32>::new();
+    // Size the packed values using actual list words, not the number
+    // of raw reference windows. No offset is truncated on large panels.
+    let mut words = 0usize;
+    for shard in &mut shards {
+        shard.sort_unstable();
+        shard.dedup();
+        for group in shard.chunk_by(|a, b| ((*a).into() >> id_bits) == ((*b).into() >> id_bits)) {
+            if group.len() > 1 {
+                words += group.len() + 1;
+            }
+        }
+    }
+    if words > u32::MAX as usize {
+        return Err(TOO_LARGE.into());
+    }
+    let width = record_width(shift, names.len(), words);
+    let mask = (1u64 << shift) - 1;
+    let mut lengths = vec![0u32; 1 << bits];
+    let mut signatures = vec![0u64; 1 << bits];
+    let mut hits = Vec::<u32>::with_capacity(words);
     let mut count = 0_u32;
     let mut out = BufWriter::with_capacity(1024 * 1024, Writer(file, Sha256::new()));
     let id_mask = (1u128 << id_bits) - 1;
@@ -276,9 +471,7 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
         write_u16(&mut out, FLAG_CANONICAL_KMERS)?;
         write_u32(&mut out, k as u32)?;
         out.write_all(&hash)?;
-        for mut shard in shards {
-            shard.sort_unstable();
-            shard.dedup();
+        for shard in shards {
             let mut rest = &shard[..];
             while let Some(first) = rest.first() {
                 let key = ((*first).into() >> id_bits) as u64;
@@ -300,15 +493,16 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
                 count = count
                     .checked_add(1)
                     .ok_or_else(|| io::Error::other(TOO_LARGE))?;
-                let bucket = &mut buckets[(key >> shift) as usize];
-                bucket[0] += 1;
-                bucket[1] |= signature(key);
-                if shift <= 32 {
-                    write_u32(&mut out, key as u32)?;
-                } else {
+                let bucket = (key >> shift) as usize;
+                lengths[bucket] += 1;
+                signatures[bucket] |= signature(key);
+                if width == 12 {
                     write_u64(&mut out, key)?;
+                    write_u32(&mut out, value)?;
+                } else {
+                    let packed = key & mask | (u64::from(value.rotate_left(1)) << shift);
+                    out.write_all(&packed.to_le_bytes()[..width])?;
                 }
-                write_u32(&mut out, value)?;
                 rest = &rest[n..];
             }
         }
@@ -316,15 +510,40 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
         for v in hits {
             write_u32(&mut out, v)?;
         }
-        let mut offset = 0;
-        for [length, signature] in buckets {
+        let end = HEADER + count as usize * width + words as usize * 4;
+        out.write_all(&[0; 64][..end.next_multiple_of(64) - end])?;
+        let mut offset = 0u32;
+        let wide = lengths
+            .chunks(GROUP)
+            .any(|g| g.iter().sum::<u32>() > u8::MAX as u32);
+        if wide {
+            for (length, sig) in lengths.into_iter().zip(signatures) {
+                write_u32(&mut out, offset)?;
+                write_u64(&mut out, sig)?;
+                offset += length;
+            }
+            // The sentinel supplies the last bucket's end.
             write_u32(&mut out, offset)?;
-            write_u32(&mut out, signature)?;
-            offset += length;
+            write_u64(&mut out, 0)?;
+        } else {
+            for (lens, sigs) in lengths.chunks(GROUP).zip(signatures.chunks(GROUP)) {
+                let mut line = [0u8; 64];
+                line[..4].copy_from_slice(&offset.to_le_bytes());
+                let mut used = 0;
+                for (i, (&length, &sig)) in lens.iter().zip(sigs).enumerate() {
+                    used += length;
+                    line[5 + i] = used as u8;
+                    let pos = SIG_BASE + i * 8;
+                    line[pos..pos + 8].copy_from_slice(&sig.to_le_bytes());
+                }
+                offset += used;
+                out.write_all(&line)?;
+            }
         }
+        debug_assert_eq!(offset, count);
         write_u32(&mut out, count)?;
         write_u32(&mut out, words)?;
-        write_u32(&mut out, bits as u32)?;
+        write_u32(&mut out, bits as u32 | if wide { WIDE } else { 0 })?;
         let Writer(mut file, hasher) = out.into_inner().map_err(|e| e.into_error())?;
         file.write_all(&hasher.finalize())
     };
@@ -397,6 +616,41 @@ mod tests {
                     assert_eq!(collect(&loaded), collect(&owned));
                 }
             }
+            let KmerStore::Mapped(mapped) = &loaded.store else {
+                panic!()
+            };
+            let seq = shared.as_bytes();
+            let mut probes = Probes::default();
+            let pairs = [
+                (&seq[..149], &seq[100..251]),
+                (&seq[..k], &[b'N'; 60][..]),
+                (&seq[..k - 1], &seq[..k + 3]),
+                (&seq[..257], &seq[..k]),
+                (&seq[..k], &seq[..k]),
+            ];
+            let mut ranges = pairs.map(|(a, b)| probes.add_pair(mapped, a, b));
+            assert_eq!(
+                ranges.each_ref().map(Option::is_some),
+                [true, false, true, false, true]
+            );
+            probes.probe_batch(mapped, ranges.iter_mut().flatten());
+            for ((a, b), range) in pairs.into_iter().zip(ranges) {
+                let mut expected = HitCollector::new(5);
+                let mut actual = HitCollector::new(5);
+                for c in [&mut expected, &mut actual] {
+                    c.minimum_span = k + 7;
+                    c.begin();
+                }
+                collect_fragment_hits(&owned, &[], a, Some(b), 4, &mut expected);
+                if let Some(r) = range {
+                    probes.collect(mapped, r, &mut actual);
+                } else {
+                    collect_fragment_hits(&loaded, &[], a, Some(b), 4, &mut actual);
+                }
+                assert_eq!(actual.hits, expected.hits);
+                assert_eq!(actual.first, expected.first);
+                assert_eq!(actual.last, expected.last);
+            }
             let mut expected = HitCollector::new(5);
             for read in [dna(), shared.clone()] {
                 for step in [1, 4, 17] {
@@ -407,6 +661,89 @@ mod tests {
                     assert_eq!(actual.hits, expected.hits);
                 }
             }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn packed_width_accounts_for_flag_and_list_offsets() {
+        assert_eq!(record_width(17, 7006, 1476354), 5);
+        assert_eq!(record_width(31, 1, 0), 4);
+        assert_eq!(record_width(31, 2, 0), 5);
+        assert_eq!(record_width(31, 2, 256), 5);
+        assert_eq!(record_width(31, 2, 257), 6);
+        assert_eq!(record_width(62, 2, 0), 8);
+        assert_eq!(record_width(62, 3, 0), 12);
+    }
+
+    #[test]
+    fn relative_end_255_and_absolute_end_256() {
+        // These distinct canonical keys all land in the first directory line.
+        let (root, dict) = fixture("dense");
+        let refs = root.join("refs");
+        let keys: Vec<_> = (0u64..)
+            .filter(|&key| key % 4 != 3 && permute(key, 16) >> 27 < GROUP as u64)
+            .take(256)
+            .collect();
+        for n in [255, 256] {
+            let mut dna = Vec::new();
+            for &key in &keys[..n] {
+                for i in (0..16).rev() {
+                    dna.push(b"ACGT"[((key >> (2 * i)) & 3) as usize]);
+                }
+                dna.push(b'N');
+            }
+            fs::write(
+                refs.join("one.fa"),
+                format!(">one\n{}\n", String::from_utf8(dna).unwrap()),
+            )
+            .unwrap();
+            let (paths, names) = reference_files(&refs).unwrap();
+            let index = build(&dict, 16, &paths, names).unwrap();
+            let KmerStore::Mapped(m) = &index.store else {
+                panic!()
+            };
+            assert_eq!(m.wide, n == 256);
+            assert_eq!(index.len(), n);
+            let mut c = HitCollector::new(1);
+            for (i, &key) in keys.iter().enumerate() {
+                c.begin();
+                index.collect_short(key, &mut c);
+                assert_eq!(c.hits.len(), usize::from(i < n));
+            }
+            // Exercise the last bucket and the partial final directory line.
+            let pos = m.signature_pos(u32::MAX as u64);
+            assert_eq!(m.bounds(pos), (n, n));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn collision_never_bypasses_exact_suffix_check() {
+        let (root, dict) = fixture("collision");
+        let refs = root.join("refs");
+        // Include both a packed record and a 12-byte shared-hit record.
+        for n in 1..=3 {
+            fs::write(
+                refs.join(format!("{n}.fa")),
+                format!(">ref\n{}\n", "A".repeat(32)),
+            )
+            .unwrap();
+            let (paths, names) = reference_files(&refs).unwrap();
+            let index = build(&dict, 32, &paths, names).unwrap();
+            let KmerStore::Mapped(m) = &index.store else {
+                panic!()
+            };
+            let mut c = HitCollector::new(n);
+            let collision = 1u64 << 32;
+            assert_eq!(signature(0), signature(collision));
+            let bounds = m.candidate(collision).unwrap();
+            assert_eq!(bounds, (0, 1));
+            c.begin();
+            m.collect_bucket(collision, bounds, &mut c);
+            assert!(c.hits.is_empty());
+            m.collect_bucket(0, bounds, &mut c);
+            assert_eq!(c.hits, (0..n as u32).collect::<Vec<_>>());
         }
         fs::remove_dir_all(root).unwrap();
     }

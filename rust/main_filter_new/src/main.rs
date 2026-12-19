@@ -502,6 +502,28 @@ struct SequenceReader {
     keep_text_lines: bool,
 }
 
+// Return a complete record borrowed from the current input block. Never
+// consume partial records: the existing parser handles splits and errors.
+fn fastq_block(data: &[u8]) -> Option<(&[u8], &[u8], usize)> {
+    if data.first() != Some(&b'@') {
+        return None;
+    }
+    let mut lines = memchr::memchr_iter(b'\n', data);
+    let start = lines.next()? + 1;
+    let end = lines.next()?;
+    if data.get(end + 1) != Some(&b'+') {
+        return None;
+    }
+    let qstart = lines.next()? + 1;
+    let qend = lines.next()?;
+    let seq = &data[start..end];
+    let quality = &data[qstart..qend];
+    if seq.len() != quality.len() || seq.last() == Some(&b'\r') || quality.last() == Some(&b'\r') {
+        return None;
+    }
+    Some((seq, quality, qend + 1))
+}
+
 impl SequenceReader {
     fn open(path: &Path, kind: FileKind, keep_text_lines: bool) -> AppResult<Self> {
         Ok(Self {
@@ -610,6 +632,17 @@ impl SequenceReader {
     }
 
     fn next_fastq_into(&mut self, record: &mut Record) -> AppResult<bool> {
+        if !self.keep_text_lines {
+            if let Some((seq, qual, n)) =
+                fastq_block(self.input.fill_buf().map_err(|e| e.to_string())?)
+            {
+                record.sequence.extend_from_slice(seq);
+                record.quality.extend_from_slice(qual);
+                record.has_quality = true;
+                self.input.consume(n);
+                return Ok(true);
+            }
+        }
         if !self.fastq_marker(b'@', &mut record.header)? {
             return Ok(false);
         }
@@ -1141,6 +1174,14 @@ impl HitCollector {
         }
     }
 
+    fn filter_span(&mut self, k: usize) {
+        if self.minimum_span > k {
+            self.hits.retain(|&id| {
+                self.last[id as usize] - self.first[id as usize] + k >= self.minimum_span
+            });
+        }
+    }
+
     fn link_siblings(&mut self, siblings: &[Option<u32>], direct_counts: &mut [u64], maximum: u64) {
         let direct_hits = self.hits.len();
         for index in 0..direct_hits {
@@ -1197,12 +1238,7 @@ fn collect_fragment_hits(
             collector.origin = first.len() + index.k;
             index.collect_hits(second, step, collector);
         }
-        if collector.minimum_span > index.k {
-            collector.hits.retain(|&id| {
-                collector.last[id as usize] - collector.first[id as usize] + index.k
-                    >= collector.minimum_span
-            });
-        }
+        collector.filter_span(index.k);
         if !collector.hits.is_empty() {
             break;
         }
@@ -2191,79 +2227,127 @@ fn run(args: Args) -> AppResult<()> {
         let mut read_count = 0_u64;
         let max_reads = args.max_read_blocks.saturating_mul(MEBIBYTE_READS);
         let mut stopped_at_limit = false;
-        let mut record1 = Record::default();
-        let mut record2 = Record::default();
-        while reader1.next_record_into(&mut record1)? {
-            let has_record2 = match reader2.as_mut() {
-                Some(reader) => {
-                    if !reader.next_record_into(&mut record2)? {
+        let batch_index = match &index.store {
+            KmerStore::Mapped(m)
+                if kind == FileKind::Fastq
+                    && args.step == 4
+                    && args.mode == 5
+                    && reader2.is_some()
+                    && fallback_indices.is_empty() =>
+            {
+                Some(m)
+            }
+            _ => None,
+        };
+        // Cap buffering even if short or ambiguous reads yield no queries.
+        let capacity = if batch_index.is_some() { 8 } else { 1 };
+        let mut records = vec![(Record::default(), Record::default(), None); capacity];
+        let mut probes = compact::Probes::default();
+        let has_record2 = reader2.is_some();
+        while !stopped_at_limit {
+            probes.clear();
+            let mut used = 0;
+            for (record1, record2, range) in &mut records {
+                if args.max_read_blocks > 0 && read_count + used as u64 >= max_reads {
+                    break;
+                }
+                if !reader1.next_record_into(record1)? {
+                    break;
+                }
+                if let Some(reader) = reader2.as_mut() {
+                    if !reader.next_record_into(record2)? {
                         return Err(
                             "paired input files contain different numbers of records".to_string()
                         );
                     }
-                    true
                 }
-                None => false,
-            };
-            collector.begin();
-            collect_fragment_hits(
-                &index,
-                &fallback_indices,
-                &record1.sequence,
-                has_record2.then_some(record2.sequence.as_slice()),
-                args.step,
-                &mut collector,
-            );
-            if args.link_rad_arms {
-                collector.link_siblings(&siblings, &mut direct_counts, args.link_rad_max_fragments);
-            }
-            if !collector.hits.is_empty() {
-                if args.mode == 1 {
-                    output.write_key(0, &record1)?;
-                    if has_record2 {
-                        output.write_key(1, &record2)?;
-                    }
-                }
-                if let Some(writer) = store.as_mut() {
-                    writer
-                        .push(
-                            &collector.hits,
-                            [
-                                (&record1.sequence, &record1.quality),
-                                (&record2.sequence, &record2.quality),
-                            ],
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
-                let write_per_reference = store.is_none() && matches!(args.mode, 0 | 4 | 5);
-                if write_per_reference {
-                    encode_record_into(&record1, args.mode == 5, &mut encoded1)?;
-                    if has_record2 {
-                        encode_record_into(&record2, args.mode == 5, &mut encoded2)?;
-                    }
-                }
-                for &reference in &collector.hits {
-                    let reference = reference as usize;
-                    counts[reference] += if has_record2 { 2 } else { 1 };
-                    if write_per_reference {
-                        output.write_encoded_record(reference, &encoded1, false)?;
-                    }
-                    if write_per_reference && has_record2 {
-                        output.write_encoded_record(reference, &encoded2, true)?;
-                    }
+                *range = batch_index
+                    .and_then(|m| probes.add_pair(m, &record1.sequence, &record2.sequence));
+                used += 1;
+                if batch_index.is_some_and(|m| probes.full(m)) {
+                    break;
                 }
             }
-            read_count += 1;
-            if read_count.is_multiple_of(MEBIBYTE_READS) {
-                logger.log(&format!(
-                    "Handled {} Mi reads from {}.",
-                    read_count / MEBIBYTE_READS,
-                    args.q1[file_number].display()
-                ));
-            }
-            if args.max_read_blocks > 0 && read_count >= max_reads {
-                stopped_at_limit = true;
+            if used == 0 {
                 break;
+            }
+            if let Some(m) = batch_index {
+                probes.probe_batch(
+                    m,
+                    records[..used]
+                        .iter_mut()
+                        .filter_map(|(_, _, range)| range.as_mut()),
+                );
+            }
+            for (record1, record2, range) in &records[..used] {
+                collector.begin();
+                if let (Some(m), Some(r)) = (batch_index, range) {
+                    probes.collect(m, r.clone(), &mut collector);
+                } else {
+                    collect_fragment_hits(
+                        &index,
+                        &fallback_indices,
+                        &record1.sequence,
+                        has_record2.then_some(record2.sequence.as_slice()),
+                        args.step,
+                        &mut collector,
+                    );
+                }
+                if args.link_rad_arms {
+                    collector.link_siblings(
+                        &siblings,
+                        &mut direct_counts,
+                        args.link_rad_max_fragments,
+                    );
+                }
+                if !collector.hits.is_empty() {
+                    if args.mode == 1 {
+                        output.write_key(0, record1)?;
+                        if has_record2 {
+                            output.write_key(1, record2)?;
+                        }
+                    }
+                    if let Some(writer) = store.as_mut() {
+                        writer
+                            .push(
+                                &collector.hits,
+                                [
+                                    (&record1.sequence, &record1.quality),
+                                    (&record2.sequence, &record2.quality),
+                                ],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let write_per_reference = store.is_none() && matches!(args.mode, 0 | 4 | 5);
+                    if write_per_reference {
+                        encode_record_into(record1, args.mode == 5, &mut encoded1)?;
+                        if has_record2 {
+                            encode_record_into(record2, args.mode == 5, &mut encoded2)?;
+                        }
+                    }
+                    for &reference in &collector.hits {
+                        let reference = reference as usize;
+                        counts[reference] += if has_record2 { 2 } else { 1 };
+                        if write_per_reference {
+                            output.write_encoded_record(reference, &encoded1, false)?;
+                        }
+                        if write_per_reference && has_record2 {
+                            output.write_encoded_record(reference, &encoded2, true)?;
+                        }
+                    }
+                }
+                read_count += 1;
+                if read_count.is_multiple_of(MEBIBYTE_READS) {
+                    logger.log(&format!(
+                        "Handled {} Mi reads from {}.",
+                        read_count / MEBIBYTE_READS,
+                        args.q1[file_number].display()
+                    ));
+                }
+                if args.max_read_blocks > 0 && read_count >= max_reads {
+                    stopped_at_limit = true;
+                    break;
+                }
             }
         }
         if !stopped_at_limit {
@@ -2319,6 +2403,91 @@ mod tests {
             line_scratch: Vec::new(),
             finished: false,
             keep_text_lines,
+        }
+    }
+
+    #[test]
+    fn batched_pairs_match_unmapped_output_after_fallback_and_odd_tail() {
+        let dir = env::temp_dir().join(format!("tipseek-batch-pairs-{}", process::id()));
+        let refs = dir.join("refs");
+        fs::create_dir_all(&refs).unwrap();
+        fs::write(refs.join("a.fa"), format!(">a\n{}\n", "ACGT".repeat(60))).unwrap();
+        fs::write(refs.join("b.fa"), format!(">b\n{}\n", "A".repeat(80))).unwrap();
+        let q1 = dir.join("1.fq");
+        let q2 = dir.join("2.fq");
+        let write_reads = |path: &Path, reads: &[String]| {
+            let mut fq = String::new();
+            for (n, seq) in reads.iter().enumerate() {
+                let qual = (b'!' + n as u8) as char;
+                fq.push_str(&format!(
+                    "@r{n}\n{seq}\n+\n{}\n",
+                    qual.to_string().repeat(seq.len())
+                ));
+            }
+            fs::write(path, fq).unwrap();
+        };
+        let a = "ACGT".repeat(37);
+        let b = "T".repeat(21);
+        let none = "G".repeat(150);
+        write_reads(
+            &q1,
+            &[
+                a.clone(),
+                b.clone(),
+                none.clone(),
+                "A".repeat(257),
+                b.clone(),
+            ],
+        );
+        let second = [none.clone(), "N".repeat(50), a.clone(), a, b];
+        write_reads(&q2, &second);
+        let mut args = Args {
+            reference: refs,
+            q1: vec![q1],
+            q2: vec![q2.clone()],
+            kmer: 21,
+            step: 4,
+            minimum_hit_span: 28,
+            mode: 5,
+            tsr: Some(Default::default()),
+            output: dir.join("plain/sample"),
+            ..Default::default()
+        };
+        run(args.clone()).unwrap();
+        args.output = dir.join("mapped/sample");
+        args.dictionary = Some(dir.join("cache.dict"));
+        run(args.clone()).unwrap();
+        for name in ["filtered/reads.tsr", "ref_reads_count_dict.txt"] {
+            let expected = fs::read(dir.join("plain/sample").join(name)).unwrap();
+            assert!(!expected.is_empty());
+            assert_eq!(fs::read(args.output.join(name)).unwrap(), expected);
+        }
+        write_reads(&q2, &second[..4]);
+        args.output = dir.join("incomplete/sample");
+        assert!(run(args)
+            .unwrap_err()
+            .contains("different numbers of records"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fastq_block_respects_record_boundaries_and_validation() {
+        let first = b"@r1\naCgT\n+comment\n@+!#\n";
+        for end in 0..first.len() {
+            assert!(fastq_block(&first[..end]).is_none());
+        }
+        let block = [first.as_slice(), b"@r2\nA\n+\n!\n"].concat();
+        assert_eq!(
+            fastq_block(&block),
+            Some((&b"aCgT"[..], &b"@+!#"[..], first.len()))
+        );
+        for invalid in [
+            b"@a\r\nA\r\n+\r\n!\r\n".as_slice(),
+            b"@a\nA\n-\n!\n",
+            b"@a\nAC\n+\n!\n",
+            b"\n@a\nA\n+\n!\n",
+        ] {
+            assert!(fastq_block(invalid).is_none());
         }
     }
 

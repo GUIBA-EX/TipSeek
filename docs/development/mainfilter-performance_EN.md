@@ -54,9 +54,9 @@ The raw count files cannot be compared directly with `cmp`: the historical Haxe 
 | --- | --- | --- | --- |
 | k-mer representation | Long-mode and generic-container overhead | 2-bit rolling keys: `u64` for `k≤32`, `u128` for `33–64`, and byte keys only for `k>64`. | Canonical keys, ambiguous bases, and read-end checks are preserved. |
 | Strand matching | Separate forward/reverse k-mer handling | Canonical k-mers cover both strands with one lookup. | `-gr` remains only for compatibility. |
-| Multi-locus hits | Scattered containers and indirection | v5 stores a single locus ID inline or an offset into a contiguous list of IDs. | The locus-ID set is unchanged. |
-| Index lookup | Generic hash tables and object access | v5 checks a bucket bitmap followed by the full key. Other paths use `AHashMap`. | Hash-table iteration order is not output semantics. |
-| Dictionary cache | Older format and many small I/O operations | v5 uses a shared read-only mapping and checks reference content and file integrity. | Mismatched, damaged, or stale caches are rebuilt safely. |
+| Multi-locus hits | Scattered containers and indirection | v7 stores a single locus ID inline or an offset into a contiguous list of IDs. | The locus-ID set is unchanged. |
+| Index lookup | Generic hash tables and object access | v7 checks a bucket bitmap followed by the full key. Other paths use `AHashMap`. | Hash-table iteration order is not output semantics. |
+| Dictionary cache | Older format and many small I/O operations | v7 uses a shared read-only mapping and checks reference content and file integrity. | Mismatched, damaged, or stale caches are rebuilt safely. |
 | FASTA/FASTQ | Haxe string/object path | Byte-level `read_until`, reused line/record buffers, and no whole-read uppercase copy. | Bytes emitted for valid FASTA/FASTQ remain unchanged. |
 | gzip | Historical `GzipReader` path | 1 MiB outer-reader and zlib `gzbuffer`; build-time native zlib-ng via `pkg-config`, with runtime probing and system-zlib fallback. | Decompressed bytes are unchanged; zlib-ng remains optional. |
 | Output | Buffer flushing and repeated file operations | Persistent handles, per-locus buffers, and batched flushing at 64 MiB high/32 MiB low watermarks. | Record content and ordering in each file remain unchanged. |
@@ -67,9 +67,13 @@ The raw count files cannot be compared directly with `cmp`: the historical Haxe 
 
 The dictionary cache depends only on reference content, locus names, k-mer length, and index format. Scan step `-s` changes probe positions on reads but not the reference dictionary. A shared cache is valid only for work using the same reference and `-kf`.
 
-MainFilter uses v5 for `16 ≤ k ≤ 32` and retains v4 for longer keys. It rebuilds incompatible caches and caches for changed references. The historical comparison above used v4.
+MainFilter uses v7 for `16 ≤ k ≤ 32` and retains v4 for longer keys. It rebuilds incompatible caches and caches for changed references. The historical comparison above used v4.
 
-In v5 a reversible permutation of the canonical k-mer supplies the bucket prefix. Records occupy 8 bytes when the remaining bits fit in 32 bits and 12 bytes otherwise. The bitmap only rules out misses. Writers build and validate a new file before replacing the dictionary atomically. Existing readers keep their original mapping.
+In v7 the bucket number supplies the prefix of a reversibly permuted canonical k-mer. Each record stores the exact suffix, a flag and a reference ID or an offset into the shared hit list. The writer chooses a whole-byte width for the panel. Values exceeding 64 bits use a 12-byte record.
+
+Six buckets share one 64-byte directory line with a base offset, relative boundaries and six 64-bit bitmaps. Four six-bit slices select positions in each bitmap. A missing bit rejects a query. Every remaining candidate still needs an exact key match. If any group exceeds 255 records, all buckets use absolute offsets. Compared with v6, the directory uses more space to reduce the number of record lookups. Writers validate a temporary file before atomic replacement. Existing readers keep their mapping.
+
+For paired FASTQ in mode 5 at step 4 with a mapped index and no fallback tiers, the worker finishes a batch after a pair brings the query count to 128 for indexes below 1,048,576 keys or 256 for larger indexes. A batch contains at most eight pairs. Prefetching never changes probe order. If one mate cannot use the fast path, the worker discards pending queries for that pair and scans both mates individually. Batches respect input files and read limits. Other modes retain per-fragment lookup.
 
 ## Exclusions from workflow-level performance claims
 

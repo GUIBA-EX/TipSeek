@@ -311,7 +311,7 @@ pub(super) fn annotate(
                         }
                         let count = completed.fetch_add(1, Ordering::Relaxed) + 1;
                         remaining.fetch_sub(1, Ordering::Relaxed);
-                        if count % 100 == 0 || count == jobs.len() {
+                        if count.is_multiple_of(100) || count == jobs.len() {
                             eprintln!("SCO annotation completed {count}/{}", jobs.len());
                         }
                     }

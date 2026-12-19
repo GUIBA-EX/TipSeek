@@ -53,13 +53,15 @@ MainFilter uses a canonical representation of each k-mer and its reverse complem
 
 With a memory-mapped dictionary, `-s 4` and k from 16 to 32, MainFilter advances four bases at a time on reads up to 256 bp and queries the index in batches. It preserves probe order, including the terminal window, and the paired-read span rule. On x86-64 it automatically uses AVX2 encoding when available. Other CPUs use scalar encoding. Longer reads, reads with ambiguous bases and other step sizes retain the original scan.
 
+For paired FASTQ with GM2 or TSR output and no fallback k, each worker batches up to eight pairs under these conditions. The number of k-mer queries determines when to end a batch. MainFilter checks each pair independently and writes pairs in input order. A pair that cannot be encoded in a batch is processed individually.
+
 `ref_reads_count_dict.txt` records reads recruited to each locus in the first pass. It is neither final assembly coverage nor a gene/allele copy-number estimate.
 
 ## Cache
 
 Use `--reuse-reference-cache` to reuse a dictionary across runs. For a single gene or exon sample, the filter process prepares the dictionary itself. For multiple samples, TipSeek prepares one dictionary before starting the sample processes. The meaning of `-p` is unchanged.
 
-For `-kf` values from 16 to 32, MainFilter maps a compact dictionary read-only. The operating system can share file pages among sample processes. Each process can count these pages in its RSS. Do not edit or truncate the dictionary during a run. TipSeek rebuilds older dictionaries on first use and checks reference names and sequences, k, strand policy, format and file integrity on load. Longer k-mers retain the previous dictionary format.
+For `-kf` values from 16 to 32, MainFilter maps a compact v7 dictionary read-only. The operating system can share file pages among sample processes. Each process can count these pages in its RSS. Do not edit or truncate the dictionary during a run. TipSeek rebuilds v6 and older dictionaries on first use and checks reference names and sequences, k, strand policy, format and file integrity on load. Use separate cache directories when switching between versions to avoid repeated rebuilds. Longer k-mers retain the previous dictionary format.
 
 The scan step does not alter the reference dictionary; it only changes which read positions are probed. Share a cache directory only among jobs using the same reference and `-kf`.
 

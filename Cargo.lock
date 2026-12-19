@@ -388,6 +388,7 @@ version = "0.4.0"
 dependencies = [
  "ahash",
  "libc",
+ "memchr",
  "memmap2",
  "sha2",
  "tipseek_read_store",
@@ -681,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "tipseek_cli"
-version = "1.7.10"
+version = "1.7.11"
 dependencies = [
  "gm2_tools",
  "libc",
@@ -819,7 +820,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "1.7.10"
+version = "1.7.11"
 dependencies = [
  "sha2",
 ]

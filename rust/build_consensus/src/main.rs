@@ -473,9 +473,7 @@ fn write_fasta(args: &Args, refs: &mut [Reference]) -> Result<()> {
     let mut out =
         File::create(args.out.join(format!("{name}.fasta"))).map_err(|e| e.to_string())?;
     for reference in refs.iter_mut() {
-        for cov in &mut reference.coverage {
-            *cov = 0
-        }
+        reference.coverage.fill(0);
         for (pos, counts) in reference.counts.iter().enumerate() {
             reference.coverage[pos] = counts.iter().sum()
         }

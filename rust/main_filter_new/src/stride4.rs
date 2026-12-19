@@ -39,21 +39,18 @@ unsafe fn pack_avx2(bases: &[u8], out: &mut [u32]) -> Option<()> {
             unsafe { _mm256_loadu_si256(src.as_ptr().cast()) },
             _mm256_set1_epi8(!32),
         );
-        let a = _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'A' as i8));
-        let c = _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'C' as i8));
-        let g = _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'G' as i8));
-        let t = _mm256_or_si256(
-            _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'T' as i8)),
-            _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'U' as i8)),
-        );
-        let high = _mm256_or_si256(g, t);
-        if _mm256_movemask_epi8(_mm256_or_si256(high, _mm256_or_si256(a, c))) != -1 {
+        // Validate the complete normalized byte, not just its low
+        // nibble. Invalid lanes (including non-ASCII) use scalar scanning.
+        let letters = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+            -1, 65, -1, 67, 84, 85, -1, 71, -1, -1, -1, -1, -1, -1, -1, -1,
+        ));
+        let codes = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+            0, 0, 0, 1, 3, 3, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+        ));
+        if _mm256_movemask_epi8(_mm256_cmpeq_epi8(x, _mm256_shuffle_epi8(letters, x))) != -1 {
             return None;
         }
-        let code = _mm256_or_si256(
-            _mm256_and_si256(high, _mm256_set1_epi8(2)),
-            _mm256_and_si256(_mm256_or_si256(c, t), _mm256_set1_epi8(1)),
-        );
+        let code = _mm256_shuffle_epi8(codes, x);
         // Pairwise multiply-add with weights 64, 16, 4, 1.
         let pairs = _mm256_maddubs_epi16(code, _mm256_set1_epi32(0x01041040));
         let packed = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));

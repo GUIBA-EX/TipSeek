@@ -2036,7 +2036,7 @@ mod tests {
         assert!(!its2_phase_base(
             30,
             &[vec![p]],
-            &[read.clone()],
+            std::slice::from_ref(&read),
             Some(&quality)
         ));
         assert!(its2_phase_base(31, &[vec![p]], &[read], Some(&quality)));

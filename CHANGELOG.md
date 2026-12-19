@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.11 — Faster read recruitment with MainFilter V3
+
+MainFilter V3 accelerates read recruitment without changing the command line, worker allocation, k-mer sampling positions or biological decision rules.
+
+- The v7 dictionary uses 64-bit bucket bitmaps to reject more misses before reading packed records. Each candidate still requires an exact key match.
+- Paired FASTQ filtering with GM2 or TSR output, step 4 and no fallback k batches up to eight pairs according to the number of eligible queries. Results retain input order. AVX2 is optional.
+- For k from 16 through 32, TipSeek automatically rebuilds older dictionaries on first use. Allow additional space for the new index. Use separate cache directories if switching between releases. Longer keys retain the v4 format.
+- Development and release builds use Rust 1.100.1. The minimum supported Rust version remains 1.87.
+
 ## v1.7.10 — Faster Exon annotation with miniprot Batch V3
 
 TipSeek v1.7.10 automatically uses the bundled miniprot Batch V3 helper for Exon annotation with miniprot 0.18-r281. Existing commands and worker allocation remain unchanged.

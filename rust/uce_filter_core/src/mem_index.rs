@@ -402,8 +402,8 @@ impl LocusMemIndex {
 
     fn symbol_at(&self, row: usize) -> u8 {
         let mask = 1_u64 << (row % 64);
-        for symbol in 0..ALPHABET_SIZE {
-            if self.symbol_bits[symbol][row / 64] & mask != 0 {
+        for (symbol, bits) in self.symbol_bits.iter().enumerate() {
+            if bits[row / 64] & mask != 0 {
                 return symbol as u8;
             }
         }

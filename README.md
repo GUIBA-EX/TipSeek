@@ -9,7 +9,7 @@
 [![CI](https://github.com/GUIBA-EX/TipSeek/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/GUIBA-EX/TipSeek/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/GUIBA-EX/TipSeek/actions/workflows/codeql.yml/badge.svg?branch=master)](https://github.com/GUIBA-EX/TipSeek/actions/workflows/codeql.yml)
 [![Latest release](https://img.shields.io/github/v/release/GUIBA-EX/TipSeek?display_name=tag)](https://github.com/GUIBA-EX/TipSeek/releases/latest)
-[![MSRV: 1.87](https://img.shields.io/badge/MSRV-1.87-orange)](rust-toolchain.toml)
+[![MSRV: 1.87](https://img.shields.io/badge/MSRV-1.87-orange)](Cargo.toml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 **English** · [中文](README_ZH.md) · [Download](https://github.com/GUIBA-EX/TipSeek/releases/latest) · [User guide](manual/EN_US/command_line.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/GUIBA-EX/TipSeek/issues)
@@ -32,25 +32,27 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.10 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
+The [v1.7.11 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.11) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.10/TipSeek-v1.7.10-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.10-linux-x86_64.tar.gz
-cd TipSeek-v1.7.10-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.11/TipSeek-v1.7.11-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.11-linux-x86_64.tar.gz
+cd TipSeek-v1.7.11-linux-x86_64
 cli/tipseek --version
 ```
 
 ### Build from source
 
-For a source build, install Git, Rust 1.87 with Cargo, a C/C++ compiler and the zlib development files. The repository pins the Rust toolchain.
+For a source build, install Git, Rust via rustup, a C/C++ compiler and the zlib development files. The development branch pins Rust 1.100.1 and supports Rust 1.87 or later. When building a tagged release as shown below, rustup uses the toolchain pinned in that tag.
 
 ```bash
-git clone --branch v1.7.10 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.11 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
 ```
+
+[MainFilter V3](docs/filter_EN.md#cache) rebuilds older dictionaries automatically for k from 16 to 32. Use separate cache directories when switching between versions.
 
 TipSeek runs without Python. Some workflows call external programs. See the [dependency list](manual/EN_US/command_line.md) before starting an analysis.
 
@@ -160,7 +162,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.10) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.10).
+> TipSeek contributors (2026). *TipSeek* (v1.7.11) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.11).
 
 ## Acknowledgements and license
 
