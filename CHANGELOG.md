@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.9 — Faster SCO reconstruction with Read Rescue V2
+
+Read Rescue V2 runs automatically in Standard and Sensitive. Existing commands, worker allocation and biological decision rules are unchanged.
+
+- Share six-frame translations and batch five-residue seed lookups across strict and adaptive recovery. Each pass still evaluates competing hits independently.
+- Reuse read buffers and compare complete ordered mate sequences for duplicate detection.
+- Sensitive reuses reads and translations after copy resolution and checks them against the updated mask. If the replay data exceed 2 MiB per sample and family, it streams the full family again. Keep the original read files available.
+- This in-memory reuse is independent of the optional whole-library cache introduced in v1.7.8. TSR, GM2, FASTQ and gzipped FASTQ remain supported.
+
 ## v1.7.8 — Faster whole-library recruitment for SCO Sensitive
 
 TipSeek 1.7.8 speeds up whole-library recruitment in SCO Sensitive. Worker allocation, the 19-mer sampling rule and cross-family conflict checks are unchanged.

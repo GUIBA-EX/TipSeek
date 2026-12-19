@@ -1,7 +1,7 @@
 //! Replay saved alignments, never invoke an aligner. One backbone per family,
 //! chosen over the entire cohort; original candidate DNA is the only base source.
 use super::*;
-use gm2_tools::gene_annotation::exon_recovery;
+use gm2_tools::gene_annotation::{exon_recovery, read_rescue};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -474,15 +474,17 @@ pub(super) fn recover_with_reads(
                             .map_err(invalid)?;
                             drop(project_time);
                             recovered.reference_selection = selection;
-                            if let Some(root) = rescue_pool.as_ref() {
+                            let extend = matches!(reads.mode, Mode::P3c | Mode::P3d);
+                            let mut family_reads = rescue_pool.as_ref().map(|pool| {
+                                read_rescue::Family::new(pool, &sample.sample, &job.family)
+                            });
+                            if let Some(family) = &mut family_reads {
                                 let _rescue_time = stage_profile::RESCUE.start();
-                                let report = gm2_tools::gene_annotation::read_rescue::recover_from(
-                                    root,
-                                    &sample.sample,
-                                    &job.family,
+                                let report = family.recover(
                                     &proteins[&reference],
                                     &mut recovered,
-                                    matches!(reads.mode, Mode::P3 | Mode::P3c | Mode::P3d),
+                                    reads.mode == Mode::P3 || extend,
+                                    extend,
                                 )?;
                                 write_rescue(
                                     &staging,
@@ -498,24 +500,17 @@ pub(super) fn recover_with_reads(
                                 gm2_tools::gene_annotation::copy_path::resolve(&mut recovered);
                                 write_paths(&staging, &sample.sample, &job.family, &recovered)?;
                             }
-                            if let Some(root) = rescue_pool
-                                .as_ref()
-                                .filter(|_| matches!(reads.mode, Mode::P3c | Mode::P3d))
-                            {
+                            if let Some(family) = family_reads.filter(|_| extend) {
                                 let _extension_time = stage_profile::EXTEND.start();
                                 let pairs = staging
                                     .join("library_pool")
                                     .join(&sample.sample)
                                     .join(format!("{}.pairs", job.family));
-                                let extension =
-                                    gm2_tools::gene_annotation::read_rescue::extend_from(
-                                        root,
-                                        &sample.sample,
-                                        &job.family,
-                                        &proteins[&reference],
-                                        &mut recovered,
-                                        (reads.mode == Mode::P3d).then_some(pairs.as_path()),
-                                    )?;
+                                let extension = family.extend(
+                                    &proteins[&reference],
+                                    &mut recovered,
+                                    (reads.mode == Mode::P3d).then_some(pairs.as_path()),
+                                )?;
                                 write_extensions(
                                     &staging,
                                     &sample.sample,

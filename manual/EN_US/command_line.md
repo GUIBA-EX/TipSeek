@@ -105,6 +105,8 @@ cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
+Starting with v1.7.9, Standard and Sensitive use Read Rescue V2 automatically. Strict and adaptive recovery share six-frame translations while evaluating conflicts and counting read support independently. No command changes are needed.
+
 Starting with v1.7.8, set `export TIPSEEK_LIBRARY_CACHE="$PWD/library_cache"` before the first Sensitive run to [reuse recruited pairs](../../docs/exon_EN.md#optional-sensitive-library-cache) with the same libraries and panel. This cache is off by default. Choose a private directory outside the run because it contains sample sequences. Keep the original reads. Set `TIPSEEK_SCO_PROFILE=1` to see sample-level hits. Run `unset TIPSEEK_LIBRARY_CACHE` to disable the cache.
 
 Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` until replay finishes. Use a new output directory outside the original run. Results go to `sco/<family>.fasta`. Missing bases and unresolved conflicts remain N.

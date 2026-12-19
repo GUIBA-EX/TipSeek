@@ -476,29 +476,29 @@ pub fn parse_protein_cigar(value: &str) -> Result<Vec<CigarOperation>, String> {
 }
 
 pub fn reverse_complement(sequence: &str) -> String {
-    sequence
-        .bytes()
-        .rev()
-        .map(|base| match base.to_ascii_uppercase() {
-            b'A' => 'T',
-            b'C' => 'G',
-            b'G' => 'C',
-            b'T' | b'U' => 'A',
-            b'R' => 'Y',
-            b'Y' => 'R',
-            b'S' => 'S',
-            b'W' => 'W',
-            b'K' => 'M',
-            b'M' => 'K',
-            b'B' => 'V',
-            b'D' => 'H',
-            b'H' => 'D',
-            b'V' => 'B',
-            b'N' => 'N',
-            b'-' => '-',
-            _ => 'N',
-        })
-        .collect()
+    sequence.bytes().rev().map(complement).collect()
+}
+
+fn complement(base: u8) -> char {
+    match base.to_ascii_uppercase() {
+        b'A' => 'T',
+        b'C' => 'G',
+        b'G' => 'C',
+        b'T' | b'U' => 'A',
+        b'R' => 'Y',
+        b'Y' => 'R',
+        b'S' => 'S',
+        b'W' => 'W',
+        b'K' => 'M',
+        b'M' => 'K',
+        b'B' => 'V',
+        b'D' => 'H',
+        b'H' => 'D',
+        b'V' => 'B',
+        b'N' => 'N',
+        b'-' => '-',
+        _ => 'N',
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -523,21 +523,26 @@ pub fn translate_cds(sequence: &str) -> Result<String, TranslationError> {
     Ok(sequence.as_bytes().chunks_exact(3).map(codon_aa).collect())
 }
 
-fn codon_aa(codon: &[u8]) -> char {
-    fn base(value: u8) -> Option<usize> {
-        match value.to_ascii_uppercase() {
-            b'T' | b'U' => Some(0),
-            b'C' => Some(1),
-            b'A' => Some(2),
-            b'G' => Some(3),
-            _ => None,
-        }
+const fn codon_base(value: u8) -> Option<usize> {
+    match value.to_ascii_uppercase() {
+        b'T' | b'U' => Some(0),
+        b'C' => Some(1),
+        b'A' => Some(2),
+        b'G' => Some(3),
+        _ => None,
     }
-    let (Some(a), Some(b), Some(c)) = (base(codon[0]), base(codon[1]), base(codon[2])) else {
+}
+const GENETIC_CODE: &[u8; 64] = b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
+
+fn codon_aa(codon: &[u8]) -> char {
+    let (Some(a), Some(b), Some(c)) = (
+        codon_base(codon[0]),
+        codon_base(codon[1]),
+        codon_base(codon[2]),
+    ) else {
         return 'X';
     };
-    const TABLE: &str = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
-    TABLE.as_bytes()[a * 16 + b * 4 + c] as char
+    GENETIC_CODE[a * 16 + b * 4 + c] as char
 }
 
 #[cfg(test)]

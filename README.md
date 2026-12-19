@@ -32,12 +32,12 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.8 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.8) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
+The [v1.7.9 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.9) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/tipseek` and `cli/bin/` together.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.8/TipSeek-v1.7.8-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.8-linux-x86_64.tar.gz
-cd TipSeek-v1.7.8-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.9/TipSeek-v1.7.9-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.9-linux-x86_64.tar.gz
+cd TipSeek-v1.7.9-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -46,7 +46,7 @@ cli/tipseek --version
 For a source build, install Git, Rust 1.87 with Cargo, a C/C++ compiler and the zlib development files. The repository pins the Rust toolchain.
 
 ```bash
-git clone --branch v1.7.8 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.9 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -123,6 +123,8 @@ cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
+Starting with v1.7.9, Standard and Sensitive use Read Rescue V2 automatically. Strict and adaptive recovery share six-frame translations while evaluating conflicts and counting read support independently. No command changes are needed.
+
 Starting with v1.7.8, set `export TIPSEEK_LIBRARY_CACHE="$PWD/library_cache"` before the first Sensitive run to [reuse recruited pairs](docs/exon_EN.md#optional-sensitive-library-cache) with the same libraries and panel. This cache is off by default. Choose a private directory outside the run because it contains sample sequences. Keep the original reads.
 
 To compare both modes on the same targets, also pass `--panel family_references` to Standard. Both modes write `sco/<family>.fasta` and `manifest/sco_recovery.tsv` under the new output directory. Missing bases and unresolved conflicts appear as `N`. Sensitive can recover more sequence, but additional calls may disagree across annotation backends. Check `sco_copy_qc/` before interpreting a sequence as a single ortholog. See the [SCO guide](docs/exon_EN.md#sco) for details.
@@ -158,7 +160,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.8) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.8).
+> TipSeek contributors (2026). *TipSeek* (v1.7.9) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.9).
 
 ## Acknowledgements and license
 

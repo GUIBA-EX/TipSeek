@@ -90,6 +90,31 @@ impl<'a> Index<'a> {
         if self.present[word] & bit == 0 {
             return None;
         }
+        self.unique_position(k)
+    }
+
+    // Filter contiguous windows first, then probe only the surviving keys.
+    // Keep the query offset even for repeated seeds. The caller needs the
+    // original order for rival-frame checks, including overlapping matches.
+    pub(super) fn lookup_batch<'b>(
+        &'b self,
+        aa: &[u8],
+        seeds: &'b mut Vec<(usize, u64)>,
+    ) -> impl Iterator<Item = (usize, usize)> + 'b {
+        seeds.clear();
+        for (i, seed) in aa.windows(SEED).enumerate() {
+            let k = key(seed);
+            let (word, bit) = slot(k);
+            if self.present[word] & bit != 0 {
+                seeds.push((i, k));
+            }
+        }
+        seeds
+            .iter()
+            .filter_map(|&(i, k)| Some((i, self.unique_position(k)?)))
+    }
+
+    fn unique_position(&self, k: u64) -> Option<usize> {
         self.seeds.get(&k).copied().flatten()
     }
 

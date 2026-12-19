@@ -1,13 +1,33 @@
 //! Secondary recruitment from the pre-assembly family read pool. All
 //! proposals are placed against the frozen protein and original SCO mask.
 use super::{
-    codon_aa,
     exon_recovery::{MaskInterval, ScoSequence},
     local_exons::{informative, Index},
     reads::ReadPool,
-    reverse_complement,
 };
 use std::{io, path::Path};
+mod translated;
+#[cfg(test)]
+use super::reverse_complement;
+use translated::{Buffer, Read};
+
+#[derive(Clone, Copy)]
+struct Hit {
+    // Half-open interval on the original read, regardless of strand.
+    lo: usize,
+    hi: usize,
+    rev: bool,
+    start: usize,
+    q: usize,
+    n: usize,
+    tolerant: bool,
+}
+
+#[derive(Default)]
+struct Scratch {
+    hits: Vec<Hit>,
+    seeds: Vec<(usize, u64)>,
+}
 
 const K: usize = 6;
 const WIDTH: usize = 3 * K;
@@ -77,7 +97,6 @@ struct Assembler<'a> {
     baseline: &'a [u8],
     missing: Vec<bool>,
     tiles: Vec<Tile>,
-    aa: Vec<u8>,
     adaptive: bool,
     changed_from: Option<&'a [u8]>,
     from_library: bool,
@@ -103,7 +122,6 @@ impl<'a> Assembler<'a> {
             baseline: recovered.sequence.as_bytes(),
             missing,
             tiles: (0..protein.len()).map(|_| Tile::default()).collect(),
-            aa: Vec::new(),
             adaptive: false,
             changed_from: None,
             from_library: false,
@@ -112,21 +130,27 @@ impl<'a> Assembler<'a> {
 
     // Maximal exact peptide matches must have unique anchors at both ends.
     // Overlapping placements in rival frames on the same read are rejected.
-    fn recruit(&mut self, read: &[u8], pair: usize) -> io::Result<bool> {
-        if read.len() < WIDTH {
-            return Ok(false);
+    fn recruit(
+        &mut self,
+        read: Read<'_>,
+        pair: usize,
+        scratch: &mut Scratch,
+        second: Option<&mut Self>,
+    ) -> bool {
+        if read.dna.len() < WIDTH {
+            return false;
         }
-        let reverse = reverse_complement(std::str::from_utf8(read).map_err(io::Error::other)?);
-        let mut hits = Vec::new();
-        for (rev, dna) in [(false, read), (true, reverse.as_bytes())] {
+        let Scratch { hits, seeds } = scratch;
+        hits.clear();
+        let adaptive = self.adaptive || second.as_ref().is_some_and(|a| a.adaptive);
+        let mut peptides = read.peptides;
+        for (rev, dna) in [(false, read.dna), (true, read.reverse)] {
             for frame in 0..3 {
-                let aa = &mut self.aa;
-                aa.clear();
-                aa.extend(dna[frame..].chunks_exact(3).map(|c| codon_aa(c) as u8));
-                for i in 0..aa.len().saturating_sub(K - 1) {
-                    let Some(q) = self.index.lookup(&aa[i..i + 5]) else {
-                        continue;
-                    };
+                let (aa, rest) = peptides.split_at((dna.len() - frame) / 3);
+                peptides = rest;
+                // A 5-aa seed needs at least one more residue, as in the
+                // scalar loop. The final five residues can still be an end anchor.
+                for (i, q) in self.index.lookup_batch(&aa[..aa.len() - 1], seeds) {
                     if i > 0 && q > 0 && aa[i - 1] == self.protein[q - 1] {
                         continue;
                     }
@@ -137,7 +161,7 @@ impl<'a> Assembler<'a> {
                         .count();
                     // Join exact flanks across one internal substitution.
                     // Both anchors have to be unique on this protein.
-                    if self.adaptive && i + n < aa.len() && q + n < self.protein.len() {
+                    if adaptive && i + n < aa.len() && q + n < self.protein.len() {
                         let extra = aa[i + n + 1..]
                             .iter()
                             .zip(&self.protein[q + n + 1..])
@@ -153,11 +177,19 @@ impl<'a> Assembler<'a> {
                         {
                             let start = frame + 3 * i;
                             let raw = if rev {
-                                read.len() - start - 3 * len
+                                read.dna.len() - start - 3 * len
                             } else {
                                 start
                             };
-                            hits.push((raw, raw + 3 * len, rev, start, q, len, true));
+                            hits.push(Hit {
+                                lo: raw,
+                                hi: raw + 3 * len,
+                                rev,
+                                start,
+                                q,
+                                n: len,
+                                tolerant: true,
+                            });
                         }
                     }
                     if n < K
@@ -176,19 +208,53 @@ impl<'a> Assembler<'a> {
                             continue;
                         }
                     }
-                    let raw = if rev { read.len() - end } else { start };
-                    hits.push((raw, raw + 3 * n, rev, start, q, n, false));
+                    let raw = if rev { read.dna.len() - end } else { start };
+                    hits.push(Hit {
+                        lo: raw,
+                        hi: raw + 3 * n,
+                        rev,
+                        start,
+                        q,
+                        n,
+                        tolerant: false,
+                    });
                 }
             }
         }
+        // The two passes share a frozen template and mask, but must vote
+        // independently. In particular, tolerant hits must never veto a
+        // strict hit in the overlapping-frame check.
+        let other = second.is_some_and(|a| a.observe(read, pair, hits));
+        if !self.adaptive && adaptive {
+            hits.retain(|h| !h.tolerant);
+        }
+        self.observe(read, pair, hits) || other
+    }
+
+    fn observe(&mut self, read: Read<'_>, pair: usize, hits: &[Hit]) -> bool {
         let mut recruited = false;
-        for (j, &(lo, hi, rev, start, q, n, tolerant)) in hits.iter().enumerate() {
+        for (
+            j,
+            &Hit {
+                lo,
+                hi,
+                rev,
+                start,
+                q,
+                n,
+                tolerant,
+            },
+        ) in hits.iter().enumerate()
+        {
             if hits.iter().enumerate().any(|(k, h)| {
-                j != k && h.0 < hi && h.1 > lo && (h.2 != rev || h.3 + 3 * q != start + 3 * h.4)
+                j != k
+                    && h.lo < hi
+                    && h.hi > lo
+                    && (h.rev != rev || h.start + 3 * q != start + 3 * h.q)
             }) {
                 continue;
             }
-            let dna = if rev { reverse.as_bytes() } else { read };
+            let dna = if rev { read.reverse } else { read.dna };
             let seq = &dna[start..start + 3 * n];
             if self.baseline[3 * q..3 * (q + n)]
                 .iter()
@@ -236,7 +302,7 @@ impl<'a> Assembler<'a> {
             }
             recruited = true;
         }
-        Ok(recruited)
+        recruited
     }
 
     // Lay out supported 18-mers at their fixed positions. Every graph
@@ -393,59 +459,95 @@ pub fn recover_from(
     recovered: &mut ScoSequence,
     adaptive: bool,
 ) -> io::Result<Report> {
-    if protein.len().checked_mul(3) != Some(recovered.sequence.len()) || !protein.is_ascii() {
-        return Err(io::Error::other(
-            "rescue requires matching protein coordinates before terminal stop",
-        ));
-    }
-    let mut report = Report::default();
-    let Some((mut source, _)) = pool.open(sample, family)? else {
-        return Ok(report);
-    };
-    report.available = true;
-    let mut votes = Vec::new();
-    votes.resize_with(recovered.copy_path.sites.len(), Default::default);
-    let mut assembler = Assembler::new(protein, recovered);
-    let mut shadow = adaptive.then(|| {
-        let mut a = Assembler::new(protein, recovered);
-        a.adaptive = true;
-        a
-    });
-    let mut pair = Default::default();
-    while source.next_into(&mut pair)? {
-        report.pairs += 1;
-        recovered
-            .copy_path
-            .observe(&mut votes, &pair.0, report.pairs);
-        recovered
-            .copy_path
-            .observe(&mut votes, &pair.1, report.pairs);
-        let x = assembler.recruit(&pair.0, report.pairs)?;
-        let y = assembler.recruit(&pair.1, report.pairs)?;
-        let more = if let Some(a) = &mut shadow {
-            a.recruit(&pair.0, report.pairs)? | a.recruit(&pair.1, report.pairs)?
-        } else {
-            false
-        };
-        report.recruited += usize::from(x || y || more);
-    }
-    // Both passes saw exactly the same original mask. An extension
-    // must agree with every call already accepted in the strict pass.
-    let mut extra = Report::default();
-    if let Some(mut a) = shadow {
-        for (i, t) in assembler.tiles.iter().enumerate() {
-            a.tiles[i].branch |= t.branch;
+    Family::new(pool, sample, family).recover(protein, recovered, adaptive, false)
+}
+
+/// One sample/family, kept local to the existing worker. The extension pass
+/// may reuse reads only after the first pass has consumed both mates to EOF.
+pub struct Family<'a> {
+    pool: &'a ReadPool,
+    sample: &'a str,
+    family: &'a str,
+    replay: Option<Buffer>,
+}
+
+impl<'a> Family<'a> {
+    pub fn new(pool: &'a ReadPool, sample: &'a str, family: &'a str) -> Self {
+        Self {
+            pool,
+            sample,
+            family,
+            replay: None,
         }
-        a.assemble(&mut extra);
     }
-    assembler.assemble(&mut report);
-    recovered.copy_path.record(votes);
-    apply(recovered, &report);
-    if adaptive {
-        commit_extra(recovered, &mut extra);
-        report.contigs.extend(extra.contigs);
+
+    pub fn recover(
+        &mut self,
+        protein: &str,
+        recovered: &mut ScoSequence,
+        adaptive: bool,
+        mut retain: bool,
+    ) -> io::Result<Report> {
+        self.replay = None;
+        if protein.len().checked_mul(3) != Some(recovered.sequence.len()) || !protein.is_ascii() {
+            return Err(io::Error::other(
+                "rescue requires matching protein coordinates before terminal stop",
+            ));
+        }
+        let mut report = Report::default();
+        let Some((mut source, _)) = self.pool.open(self.sample, self.family)? else {
+            return Ok(report);
+        };
+        report.available = true;
+        let mut votes = Vec::new();
+        votes.resize_with(recovered.copy_path.sites.len(), Default::default);
+        let mut assembler = Assembler::new(protein, recovered);
+        let mut shadow = adaptive.then(|| {
+            let mut a = Assembler::new(protein, recovered);
+            a.adaptive = true;
+            a
+        });
+        let mut pair = Default::default();
+        let mut buffer = Buffer::default();
+        let mut scratch = Scratch::default();
+        while source.next_into(&mut pair)? {
+            report.pairs += 1;
+            if retain && !buffer.fits(pair.0.len(), pair.1.len()) {
+                retain = false;
+                buffer = Buffer::default();
+            }
+            let mut recruited = false;
+            for mate in [&pair.0, &pair.1] {
+                recovered.copy_path.observe(&mut votes, mate, report.pairs);
+                if !retain {
+                    buffer.clear();
+                }
+                let read = buffer.push(mate)?;
+                recruited |= assembler.recruit(read, report.pairs, &mut scratch, shadow.as_mut());
+            }
+            report.recruited += usize::from(recruited);
+        }
+        if retain {
+            self.replay = Some(buffer);
+        }
+        // Both passes saw exactly the same original mask. An extension
+        // must agree with every call already accepted in the strict pass.
+        let mut extra = Report::default();
+        if let Some(mut a) = shadow {
+            for (i, t) in assembler.tiles.iter().enumerate() {
+                a.tiles[i].branch |= t.branch;
+            }
+            a.assemble(&mut extra);
+        }
+        assembler.assemble(&mut report);
+        recovered.copy_path.record(votes);
+        apply(recovered, &report);
+        if adaptive {
+            commit_extra(recovered, &mut extra);
+            report.contigs.extend(extra.contigs);
+        }
+        Ok(report)
     }
-    Ok(report)
 }
 
 fn commit_extra(recovered: &mut ScoSequence, extra: &mut Report) {
@@ -513,79 +615,143 @@ pub fn extend_from(
     sco: &mut ScoSequence,
     library: Option<&Path>,
 ) -> io::Result<Extension> {
-    use std::{collections::HashSet, io::BufRead};
-    let mut extra = Extension::default();
-    let guide = sco
-        .copy_path
-        .guide
-        .as_ref()
-        .ok_or_else(|| io::Error::other("missing reference profile"))?;
-    if sco.sequence.len() != 3 * protein.len() || guide.consensus.len() != protein.len() {
-        return Err(io::Error::other("invalid guide length"));
+    Family::new(pool, sample, family).extend(protein, sco, library)
+}
+
+// A single allocation per distinct pair, with an explicit mate boundary.
+// Compare the complete ordered sequences even on hash collisions.
+#[derive(Default)]
+struct Pairs {
+    seen: std::collections::HashSet<Box<[u8]>>,
+    key: Vec<u8>,
+}
+
+impl Pairs {
+    fn insert(&mut self, u: &[u8], v: &[u8]) -> bool {
+        self.key.clear();
+        self.key.reserve(size_of::<usize>() + u.len() + v.len());
+        self.key.extend_from_slice(&u.len().to_le_bytes());
+        self.key.extend_from_slice(u);
+        self.key.extend_from_slice(v);
+        if self.seen.contains(self.key.as_slice()) {
+            return false;
+        }
+        self.seen
+            .insert(std::mem::take(&mut self.key).into_boxed_slice())
     }
-    let template = guide.template(protein);
-    let changed = guide.changed > 0;
-    let active = library.is_some_and(Path::is_file);
-    if !changed && !active {
-        return Ok(extra);
-    }
-    let mut a = Assembler::new(&template, sco);
-    a.adaptive = true;
-    a.changed_from = Some(protein.as_bytes());
-    let mut old = HashSet::new();
-    let mut combined = active.then(|| {
-        let mut x = Assembler::new(&template, sco);
-        x.adaptive = true;
-        x
-    });
-    if let Some((mut source, _)) = pool.open(sample, family)? {
-        extra.reference.available = true;
-        let mut pair = Default::default();
-        while source.next_into(&mut pair)? {
-            let (u, v) = &pair;
-            extra.reference.pairs += 1;
-            let id = extra.reference.pairs;
-            if changed && (a.recruit(u, id)? | a.recruit(v, id)?) {
-                extra.reference.recruited += 1;
-            }
-            if let Some(x) = &mut combined {
-                x.recruit(u, id)?;
-                x.recruit(v, id)?;
-                old.insert(std::mem::take(&mut pair));
+}
+
+impl Family<'_> {
+    pub fn extend(
+        self,
+        protein: &str,
+        sco: &mut ScoSequence,
+        library: Option<&Path>,
+    ) -> io::Result<Extension> {
+        use std::io::BufRead;
+        let mut extra = Extension::default();
+        let guide = sco
+            .copy_path
+            .guide
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing reference profile"))?;
+        if sco.sequence.len() != 3 * protein.len() || guide.consensus.len() != protein.len() {
+            return Err(io::Error::other("invalid guide length"));
+        }
+        let template = guide.template(protein);
+        let changed = guide.changed > 0;
+        let active = library.is_some_and(Path::is_file);
+        if !changed && !active {
+            return Ok(extra);
+        }
+        let mut a = Assembler::new(&template, sco);
+        a.adaptive = true;
+        a.changed_from = Some(protein.as_bytes());
+        let mut old = Pairs::default();
+        let mut combined = active.then(|| {
+            let mut x = Assembler::new(&template, sco);
+            x.adaptive = true;
+            x
+        });
+        let mut scratch = Scratch::default();
+        let mut buffer = Buffer::default();
+        {
+            let mut visit = |[u, v]: [Read<'_>; 2]| {
+                extra.reference.pairs += 1;
+                let id = extra.reference.pairs;
+                let mut recruited = false;
+                for mate in [u, v] {
+                    if changed {
+                        recruited |= a.recruit(mate, id, &mut scratch, combined.as_mut());
+                    } else if let Some(x) = &mut combined {
+                        x.recruit(mate, id, &mut scratch, None);
+                    }
+                }
+                extra.reference.recruited += usize::from(recruited);
+                if active {
+                    old.insert(u.dna, v.dna);
+                }
+            };
+            if let Some(replay) = self.replay {
+                extra.reference.available = true;
+                for pair in replay.pairs() {
+                    visit(pair);
+                }
+            } else if let Some((mut source, _)) = self.pool.open(self.sample, self.family)? {
+                extra.reference.available = true;
+                let mut pair = Default::default();
+                while source.next_into(&mut pair)? {
+                    buffer.clear();
+                    buffer.push(&pair.0)?;
+                    buffer.push(&pair.1)?;
+                    visit(buffer.pairs().next().unwrap());
+                }
             }
         }
-    }
-    if changed {
-        additional_pass(a, &mut extra.reference, false);
-    }
-    if let (Some(mut x), Some(path)) = (combined, library) {
-        extra.library.available = true;
-        x.from_library = true;
-        let reader = std::io::BufReader::new(std::fs::File::open(path)?);
-        for line in reader.lines() {
-            let line = line?;
-            let (u, v) = line
-                .split_once('\t')
-                .ok_or_else(|| io::Error::other("invalid library pair"))?;
-            extra.assigned += 1;
-            let pair = (u.as_bytes().to_vec(), v.as_bytes().to_vec());
-            if !old.insert(pair) {
-                extra.duplicate += 1;
-                continue;
-            }
-            extra.library.pairs += 1;
-            let id = extra.reference.pairs + extra.library.pairs;
-            if x.recruit(u.as_bytes(), id)? | x.recruit(v.as_bytes(), id)? {
-                extra.library.recruited += 1;
-            }
+        if changed {
+            additional_pass(a, &mut extra.reference, false);
         }
-        additional_pass(x, &mut extra.library, true);
+        if let (Some(mut x), Some(path)) = (combined, library) {
+            extra.library.available = true;
+            x.from_library = true;
+            let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line)? == 0 {
+                    break;
+                }
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                let (u, v) = line
+                    .split_once('\t')
+                    .ok_or_else(|| io::Error::other("invalid library pair"))?;
+                extra.assigned += 1;
+                if !old.insert(u.as_bytes(), v.as_bytes()) {
+                    extra.duplicate += 1;
+                    continue;
+                }
+                extra.library.pairs += 1;
+                let id = extra.reference.pairs + extra.library.pairs;
+                let mut recruited = false;
+                for mate in [u, v] {
+                    buffer.clear();
+                    recruited |= x.recruit(buffer.push(mate.as_bytes())?, id, &mut scratch, None);
+                }
+                extra.library.recruited += usize::from(recruited);
+            }
+            additional_pass(x, &mut extra.library, true);
+        }
+        // Neither pass can seed the other. Reject conflicting library
+        // predictions and count only the net additions beyond P3-C.
+        apply(sco, &extra.reference);
+        commit_extra(sco, &mut extra.library);
+        Ok(extra)
     }
-    // Neither pass can seed the other. Reject conflicting library
-    // predictions and count only the net additions beyond P3-C.
-    apply(sco, &extra.reference);
-    commit_extra(sco, &mut extra.library);
-    Ok(extra)
 }
 
 #[cfg(test)]
@@ -607,13 +773,99 @@ mod tests {
     fn run(result: &mut ScoSequence, reads: &[(usize, String)]) -> Report {
         let mut a = Assembler::new(AA, result);
         for (pair, s) in reads {
-            a.recruit(s.as_bytes(), *pair).unwrap();
+            a.recruit(
+                Buffer::default().push(s.as_bytes()).unwrap(),
+                *pair,
+                &mut Scratch::default(),
+                None,
+            );
         }
         let mut r = Report::default();
         a.assemble(&mut r);
         apply(result, &r);
         r
     }
+    #[test]
+    fn strict_hits_ignore_a_tolerant_match_in_a_rival_frame() {
+        // Frame 0 matches the first peptide exactly. Frame +1 has a
+        // single substitution relative to the second peptide.
+        let protein = format!("{AA}XXXXXWLNLVGNLLAIYKILIVFV");
+        let x = reconstruct_with_candidates(
+            &[],
+            &BTreeMap::from([("p".into(), protein.clone())]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let mut strict = Assembler::new(&protein, &x);
+        let mut shadow = Assembler::new(&protein, &x);
+        shadow.adaptive = true;
+        let mut scratch = Scratch::default();
+        let mut buf = Buffer::default();
+        let r = buf.push(DNA.as_bytes()).unwrap();
+        assert!(strict.recruit(r, 1, &mut scratch, Some(&mut shadow)));
+        assert_eq!(strict.tiles[0].starts, [0]);
+        assert!(shadow.tiles[0].starts.is_empty());
+    }
+
+    #[test]
+    fn pair_identity_includes_order_and_mate_boundary() {
+        let mut pairs = Pairs::default();
+        assert!(pairs.insert(b"AC", b"GT"));
+        assert!(pairs.insert(b"A", b"CGT"));
+        assert!(pairs.insert(b"GT", b"AC"));
+        assert!(!pairs.insert(b"AC", b"GT"));
+    }
+
+    #[test]
+    fn family_replay_never_truncates_or_reorders_the_extension_pool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sample/filtered_pe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = ReadPool::new(tmp.path());
+        let library = tmp.path().join("f.pairs");
+        let dna = "A".repeat(150);
+        let mate = "C".repeat(150);
+        std::fs::write(&library, format!("{dna}\t{mate}\r\n{mate}\t{dna}")).unwrap();
+        for (count, retained) in [(3, true), (1800, false)] {
+            for (i, s) in [(1, &dna), (2, &mate)] {
+                let record = format!("@r/{i}\n{s}\n+\n{}\n", "I".repeat(s.len()));
+                std::fs::write(dir.join(format!("f_{i}.fastq")), record.repeat(count)).unwrap();
+            }
+            let mut family = Family::new(&pool, "sample", "f");
+            let mut sco = empty();
+            let report = family.recover(AA, &mut sco, true, true).unwrap();
+            assert_eq!(report.pairs, count);
+            assert_eq!(family.replay.is_some(), retained);
+            if retained {
+                // Fail if extension tries to reopen the original source.
+                std::fs::remove_file(dir.join("f_2.fastq")).unwrap();
+            }
+            sco.copy_path.guide = Some(crate::gene_annotation::reference_check::Guide {
+                consensus: AA.into(),
+                ..Default::default()
+            });
+            let x = family.extend(AA, &mut sco, Some(&library)).unwrap();
+            assert_eq!(x.reference.pairs, count);
+            assert_eq!((x.assigned, x.duplicate, x.library.pairs), (2, 1, 1));
+        }
+    }
+
+    #[test]
+    fn batched_seeds_match_scalar_lookup_with_repeated_anchors() {
+        let index = Index::new(b"ACDEFGHIKLACDEFTNPQ");
+        let mut seeds = Vec::new();
+        for query in [b"XACDEFGHIKLACDEFTNPQFGHIKL".as_slice(), b"GHI", b"ACDEF"] {
+            let actual: Vec<_> = index.lookup_batch(query, &mut seeds).collect();
+            let expected: Vec<_> = query
+                .windows(5)
+                .enumerate()
+                .filter_map(|(i, s)| Some((i, index.lookup(s)?)))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
     #[test]
     fn overlapping_reads_assemble_beyond_one_read_and_project_gapped_backbone() {
         let mut result = empty();
@@ -769,8 +1021,14 @@ mod adaptive_tests {
         let mut a = Assembler::new(AA, &x);
         a.adaptive = adaptive;
         for j in 0..n {
-            a.recruit(format!("{}{s}", "N".repeat(j)).as_bytes(), j + 1)
-                .unwrap();
+            a.recruit(
+                Buffer::default()
+                    .push(format!("{}{s}", "N".repeat(j)).as_bytes())
+                    .unwrap(),
+                j + 1,
+                &mut Scratch::default(),
+                None,
+            );
         }
         let mut r = Report::default();
         a.assemble(&mut r);
