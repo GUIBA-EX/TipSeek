@@ -75,7 +75,9 @@ struct Candidate {
     support: u32,
 }
 fn usage(exit_code: i32) -> ! {
-    eprintln!("Usage: main_assembler-original-rust -r <ref> -o <out> [options]\n  --assembler-reference-cache-dir <dir>  versioned reference k-mer cache");
+    eprintln!(
+        "Usage: main_assembler-original-rust -r <ref> -o <out> [options]\n  --assembler-reference-cache-dir <dir>  versioned reference k-mer cache"
+    );
     std::process::exit(exit_code);
 }
 
@@ -416,15 +418,40 @@ fn fasta_files(reference: &Path) -> io::Result<Vec<(String, PathBuf)>> {
 }
 
 // Both cached and streaming paths visit records and strands in the same order.
+struct Reference<'a> {
+    path: &'a Path,
+    normalized: Option<Vec<Vec<u8>>>,
+}
+
+impl<'a> Reference<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            normalized: None,
+        }
+    }
+
+    fn sequences(&mut self) -> io::Result<&[Vec<u8>]> {
+        if self.normalized.is_none() {
+            self.normalized = Some(
+                read_fasta(self.path)?
+                    .into_iter()
+                    .map(|(_, raw)| normalize_dna(&raw))
+                    .collect(),
+            );
+        }
+        Ok(self.normalized.as_deref().unwrap())
+    }
+}
+
 fn visit_reference(
-    path: &Path,
+    reference: &mut Reference<'_>,
     k: usize,
     mut visit: impl FnMut(u128, u16, bool),
 ) -> io::Result<u32> {
-    let records = read_fasta(path)?;
+    let records = reference.sequences()?;
     let ref_count = records.len() as u32;
-    for (_, raw) in records {
-        let seq = normalize_dna(&raw);
+    for seq in records {
         if seq.len() < k {
             continue;
         }
@@ -432,15 +459,15 @@ fn visit_reference(
         let mut add =
             |key, j: usize, reverse| visit(key, (((j + 1) * 1000) / count) as u16, reverse);
         // Forward first: the first encounter determines position and strand.
-        for_each_kmer_rtl(&seq, k, 0, |key, j| add(key, j, false));
-        for_each_rc_kmer_rtl(&seq, k, 0, |key, j| add(key, j, true));
+        for_each_kmer_rtl(seq, k, 0, |key, j| add(key, j, false));
+        for_each_rc_kmer_rtl(seq, k, 0, |key, j| add(key, j, true));
     }
     Ok(ref_count)
 }
 
 fn build_ref_dict(path: &Path, k: usize) -> io::Result<(HashMap<u128, RefInfo>, u32)> {
     let mut dict = HashMap::new();
-    let ref_count = visit_reference(path, k, |key, position, reverse| {
+    let ref_count = visit_reference(&mut Reference::new(path), k, |key, position, reverse| {
         dict.entry(key)
             .or_insert(RefInfo {
                 depth: 0,
@@ -726,7 +753,16 @@ fn make_reads_dict(reads: &[String]) -> (AHashMap<String, u32>, usize) {
     }
     (slices, slice_len)
 }
-trait GraphKey: Copy + Ord + std::hash::Hash + Into<u128> {
+trait GraphKey:
+    Copy
+    + Ord
+    + std::hash::Hash
+    + Into<u128>
+    + std::ops::Shl<usize, Output = Self>
+    + std::ops::Shr<usize, Output = Self>
+    + std::ops::BitAnd<Output = Self>
+    + std::ops::BitOr<Output = Self>
+{
     fn from_kmer(key: u128) -> Self;
 }
 
@@ -745,26 +781,24 @@ impl GraphKey for u128 {
 
 type Graph<K, Rank = u32> = AHashMap<K, KmerInfo<Rank>>;
 
-// A (k+1)-mer needs up to 128 bits even when the node key fits in 64 bits.
-fn read_edges(seq: &[u8], k: usize, edges: &mut Vec<u128>) {
-    edges.clear();
+// Keep the predecessor separate so even k=32 rolls in a u64.
+fn visit_edges<K: GraphKey>(seq: &[u8], k: usize, mut visit: impl FnMut(K, u8)) {
     if seq.len() <= k {
         return;
     }
-    edges.reserve(2 * (seq.len() - k));
-    let shift = 2 * k;
-    let mask = (1u128 << shift) - 1;
-    let mut forward = encode(&seq[..k]).expect("normalized DNA");
-    let mut reverse = reverse_kmer(forward, k);
+    let high = 2 * (k - 1);
+    let mask = K::from_kmer((1u128 << (2 * k)) - 1);
+    let start = encode(&seq[..k]).expect("normalized DNA");
+    let mut forward = K::from_kmer(start);
+    let mut reverse = K::from_kmer(reverse_kmer(start, k));
     for &base in &seq[k..] {
         let next = base_code(base).expect("normalized DNA");
-        // The reverse edge ends at the RC of the previous forward node.
         let rc_predecessor = 3 - next;
-        edges.push((reverse << 2) | rc_predecessor);
-        reverse = (reverse >> 2) | (rc_predecessor << (shift - 2));
-        let predecessor = forward >> (shift - 2);
-        forward = ((forward << 2) & mask) | next;
-        edges.push((forward << 2) | predecessor);
+        visit(reverse, rc_predecessor as u8);
+        reverse = (reverse >> 2) | (K::from_kmer(rc_predecessor) << high);
+        let predecessor = (forward >> high).into() as u8;
+        forward = ((forward << 2) & mask) | K::from_kmer(next);
+        visit(forward, predecessor);
     }
 }
 
@@ -783,21 +817,13 @@ fn compact_graph<K: GraphKey>(reads: &[String], k: usize) -> Option<Graph<K>> {
         })
         .saturating_mul(2);
     let mut graph = Graph::<K>::with_capacity(compact_capacity(reads.len(), estimated)?);
-    let mut edges = Vec::new();
-    let mut fresh = Vec::new();
-    let mut order = 0u32;
-    let mut stamp = 0u32;
-    for read in reads {
-        // Both counters fit by the bounds above. Zero denotes an unseen read.
-        stamp += 1;
-        read_edges(read.as_bytes(), k, &mut edges);
-        fresh.clear();
-        for &edge in &edges {
-            let key = K::from_kmer(edge >> 2);
-            let node = graph.entry(key).or_insert_with(|| {
-                fresh.push(key);
-                KmerInfo::new(0)
-            });
+    for (id, read) in reads.iter().enumerate() {
+        // compact_capacity checked the read count. Zero denotes an unseen read.
+        let stamp = (id + 1) as u32;
+        visit_edges::<K>(read.as_bytes(), k, |key, predecessor| {
+            // The original rank orders nodes by first read, then numeric key.
+            // Only seeds need that order unless exact trace ranks are requested.
+            let node = graph.entry(key).or_insert_with(|| KmerInfo::new(stamp));
             // Reference projection starts only after graph construction. Use
             // that slot for the last read that contributed depth, not a flag
             // per edge: both orientations of a read share the same stamp.
@@ -805,20 +831,22 @@ fn compact_graph<K: GraphKey>(reads: &[String], k: usize) -> Option<Graph<K>> {
                 node.ref_depth = stamp;
                 node.depth += 1;
             }
-            node.incoming |= 1 << (edge & 3);
-        }
-        // Historically each read inserted its destinations in numeric order.
-        // Existing nodes cannot change rank. Only the new keys need sorting.
-        fresh.sort_unstable();
-        for key in &fresh {
-            graph.get_mut(key).expect("new graph node").insertion_order = order;
-            order += 1;
-        }
+            node.incoming |= 1 << predecessor;
+        });
     }
     for node in graph.values_mut() {
         node.ref_depth = 0;
     }
     Some(graph)
+}
+
+// seeds.tsv exposes dense insertion ranks from before the depth filter.
+fn materialize_ranks<K: GraphKey>(graph: &mut Graph<K>) {
+    let mut nodes: Vec<_> = graph.iter_mut().collect();
+    nodes.sort_unstable_by_key(|(key, info)| (info.insertion_order, **key));
+    for (rank, (_, info)) in nodes.into_iter().enumerate() {
+        info.insertion_order = rank as u32;
+    }
 }
 
 // Very large loci retain the original sorted-edge algorithm and usize ranks.
@@ -827,7 +855,10 @@ fn wide_graph<K: GraphKey>(reads: &[String], k: usize) -> io::Result<Graph<K, us
     let mut graph = Graph::<K, usize>::new();
     let mut edges = Vec::new();
     for read in reads {
-        read_edges(read.as_bytes(), k, &mut edges);
+        edges.clear();
+        visit_edges::<K>(read.as_bytes(), k, |key, predecessor| {
+            edges.push((key.into() << 2) | u128::from(predecessor));
+        });
         edges.sort_unstable();
         for group in edges.chunk_by(|a, b| a >> 2 == b >> 2) {
             let order = graph.len();
@@ -848,7 +879,7 @@ fn wide_graph<K: GraphKey>(reads: &[String], k: usize) -> io::Result<Graph<K, us
 
 /// 按上游 `Calculate_Kmer_Size` 的统计规则选自动 k；输入正是 reads_dict 的键。
 fn calculate_kmer_size(
-    ref_path: &Path,
+    reference: &mut Reference<'_>,
     reads: &AHashMap<String, u32>,
     slice_len: usize,
     mut k_min: usize,
@@ -865,33 +896,48 @@ fn calculate_kmer_size(
         return Ok(k_min);
     }
     if k_min <= 32 {
-        select_k::<u64>(ref_path, reads, slice_len, k_min, k_max, error_limit)
+        select_k::<u64>(
+            reference.sequences()?,
+            reads,
+            slice_len,
+            k_min,
+            k_max,
+            error_limit,
+        )
     } else {
-        select_k::<u128>(ref_path, reads, slice_len, k_min, k_max, error_limit)
+        select_k::<u128>(
+            reference.sequences()?,
+            reads,
+            slice_len,
+            k_min,
+            k_max,
+            error_limit,
+        )
     }
 }
 
 // Visit in reference coordinates from right to left, keeping the same run
 // boundaries as the original forward-strand scan.
-fn canonical_windows(seq: &[u8], k: usize, mut visit: impl FnMut(u128)) {
+fn canonical_windows<K: GraphKey>(seq: &[u8], k: usize, mut visit: impl FnMut(K)) {
     if seq.len() < k {
         return;
     }
     let start = seq.len() - k;
-    let mut forward = encode(&seq[start..]).expect("normalized DNA");
-    let mut reverse = reverse_kmer(forward, k);
-    let mask = (1u128 << (2 * k)) - 1;
+    let first = encode(&seq[start..]).expect("normalized DNA");
+    let mut forward = K::from_kmer(first);
+    let mut reverse = K::from_kmer(reverse_kmer(first, k));
+    let mask = K::from_kmer((1u128 << (2 * k)) - 1);
     visit(forward.min(reverse));
     for &b in seq[..start].iter().rev() {
         let base = base_code(b).expect("normalized DNA");
-        forward = (forward >> 2) | (base << (2 * k - 2));
-        reverse = ((reverse << 2) & mask) | (3 - base);
+        forward = (forward >> 2) | (K::from_kmer(base) << (2 * k - 2));
+        reverse = ((reverse << 2) & mask) | K::from_kmer(3 - base);
         visit(forward.min(reverse));
     }
 }
 
 fn select_k<K: GraphKey>(
-    ref_path: &Path,
+    sequences: &[Vec<u8>],
     reads: &AHashMap<String, u32>,
     slice_len: usize,
     k_min: usize,
@@ -901,28 +947,48 @@ fn select_k<K: GraphKey>(
     // Odd k precludes reverse-complement palindromes. Each physical window
     // contributed once to each of two distinct strand counts in the old table.
     debug_assert!(k_min % 2 == 1);
-    let mut observed = AHashMap::<K, u32>::with_capacity(reads.len().saturating_mul(16));
-    for read in reads.keys() {
-        canonical_windows(read.as_bytes(), k_min, |key| {
-            let n = observed.entry(K::from_kmer(key)).or_default();
-            if *n <= error_limit {
-                *n = n.saturating_add(1);
-            }
-        });
+    // Index the reference only if its extra pass spans less than half the
+    // read windows. Both paths use the same saturating count per window.
+    let ref_windows: usize = sequences
+        .iter()
+        .map(|s| s.len().saturating_sub(k_min - 1))
+        .sum();
+    let read_windows = reads.len().saturating_mul(slice_len - k_min + 1);
+    let mut observed = AHashMap::<K, u32>::new();
+    if ref_windows < read_windows / 2 {
+        observed.reserve(ref_windows.min(reads.len().saturating_mul(16)));
+        for seq in sequences {
+            canonical_windows::<K>(seq, k_min, |key| {
+                observed.entry(key).or_default();
+            });
+        }
+        for read in reads.keys() {
+            canonical_windows::<K>(read.as_bytes(), k_min, |key| {
+                if let Some(n) = observed.get_mut(&key).filter(|n| **n <= error_limit) {
+                    *n = n.saturating_add(1);
+                }
+            });
+        }
+    } else {
+        observed.reserve(reads.len().saturating_mul(16));
+        for read in reads.keys() {
+            canonical_windows::<K>(read.as_bytes(), k_min, |key| {
+                let n = observed.entry(key).or_default();
+                if *n <= error_limit {
+                    *n = n.saturating_add(1);
+                }
+            });
+        }
     }
     let width = k_max - k_min + 1;
     let mut run_stats = vec![0u32; width];
-    for (_, raw) in read_fasta(ref_path)? {
-        let sequence = normalize_dna(&raw);
+    for sequence in sequences {
         if sequence.len() < k_min {
             continue;
         }
         let mut runs = vec![0usize];
-        canonical_windows(&sequence, k_min, |key| {
-            if observed
-                .get(&K::from_kmer(key))
-                .is_some_and(|&n| n > error_limit)
-            {
+        canonical_windows::<K>(sequence, k_min, |key| {
+            if observed.get(&key).is_some_and(|&n| n > error_limit) {
                 let last = runs.last_mut().expect("initial run");
                 *last += 1;
                 if *last >= width {
@@ -969,12 +1035,10 @@ fn select_k<K: GraphKey>(
         .unwrap_or(k_min))
 }
 
-fn median(values: &[u32]) -> Option<f64> {
-    if values.is_empty() {
+fn sorted_median(sorted: &[u32]) -> Option<f64> {
+    if sorted.is_empty() {
         return None;
     }
-    let mut sorted = values.to_vec();
-    sorted.sort_unstable();
     let n = sorted.len();
     Some(if n % 2 == 1 {
         sorted[n / 2] as f64
@@ -983,11 +1047,10 @@ fn median(values: &[u32]) -> Option<f64> {
     })
 }
 
-fn quartile(values: &[u32]) -> Option<(f64, f64, f64, u32)> {
-    if values.is_empty() {
+fn quartile(mut sorted: Vec<u32>) -> Option<(f64, f64, f64, u32)> {
+    if sorted.is_empty() {
         return None;
     }
-    let mut sorted = values.to_vec();
     sorted.sort_unstable();
     let n = sorted.len();
     let mid = n / 2;
@@ -997,9 +1060,9 @@ fn quartile(values: &[u32]) -> Option<(f64, f64, f64, u32)> {
         (&sorted[..mid], &sorted[mid..])
     };
     Some((
-        median(left).unwrap_or(sorted[0] as f64),
-        median(&sorted).unwrap(),
-        median(right).unwrap_or(*sorted.last().unwrap() as f64),
+        sorted_median(left).unwrap_or(sorted[0] as f64),
+        sorted_median(&sorted).unwrap(),
+        sorted_median(right).unwrap_or(*sorted.last().unwrap() as f64),
         sorted[n - 1] + 1,
     ))
 }
@@ -1026,17 +1089,19 @@ fn walk_graph<K: GraphKey, Rank>(
     let mut used: AHashSet<u128> = AHashSet::from_iter([seed]);
     while iteration > 0 {
         let next_start = (path.last().unwrap() & suffix_mask) << 2;
-        let mut nodes: Vec<_> = (0..4u128)
-            .filter_map(|base| {
-                let key = next_start + base;
-                let info = graph.get(&K::from_kmer(key))?;
-                if seen.get(&key).copied().unwrap_or(0) != 0 {
-                    None
-                } else {
-                    Some((key, info.position, info.depth + info.ref_depth))
+        let mut candidates = [WeightedNode::default(); 4];
+        let mut count = 0;
+        for base in 0..4u128 {
+            let key = next_start + base;
+            if let Some(info) = graph.get(&K::from_kmer(key)) {
+                if seen.get(&key).copied().unwrap_or(0) == 0 {
+                    candidates[count] = (key, info.position, info.depth + info.ref_depth);
+                    count += 1;
                 }
-            })
-            .collect();
+            }
+        }
+        // Stable sort preserves ascending base order for ties.
+        let mut nodes = &mut candidates[..count];
         nodes.sort_by_key(|node| std::cmp::Reverse(node.2));
         if nodes.is_empty() {
             iteration -= 1;
@@ -1058,7 +1123,8 @@ fn walk_graph<K: GraphKey, Rank>(
             let Some((alternatives, saved_distance, saved_position)) = stack.pop() else {
                 break;
             };
-            nodes = alternatives;
+            nodes = &mut candidates[..alternatives.len()];
+            nodes.copy_from_slice(&alternatives);
             distance = saved_distance;
             position = saved_position;
         }
@@ -1090,7 +1156,9 @@ fn process_walks(
 ) -> Vec<Candidate> {
     for walk in &mut walks {
         if walk.weights.len() > 2 {
-            let q1 = quartile(&walk.weights).map(|q| q.0 as u32).unwrap_or(0);
+            let q1 = quartile(walk.weights.clone())
+                .map(|q| q.0 as u32)
+                .unwrap_or(0);
             let cut = walk
                 .weights
                 .iter()
@@ -1169,6 +1237,7 @@ struct ContigSearch<'a, K, Rank> {
 fn get_unanchored_contig<K: GraphKey, Rank>(
     search: ContigSearch<'_, K, Rank>,
     require_observed: bool,
+    mut used: AHashSet<u128>,
 ) -> (Vec<Candidate>, AHashSet<u128>, i32) {
     let ContigSearch {
         reads,
@@ -1179,9 +1248,12 @@ fn get_unanchored_contig<K: GraphKey, Rank>(
         ..
     } = search;
     let mask = (1u128 << (2 * k - 2)) - 1;
-    let mut used = AHashSet::from_iter([seed, reverse_kmer(seed, k)]);
+    used.clear();
+    used.insert(seed);
+    used.insert(reverse_kmer(seed, k));
     let mut extend = |start: u128| {
         let mut current = start;
+        let mut reverse = reverse_kmer(start, k);
         let mut bases = String::new();
         let mut weight = 0;
         loop {
@@ -1191,7 +1263,7 @@ fn get_unanchored_contig<K: GraphKey, Rank>(
             // filtering removed the reverse node, check all four as before.
             let mut outgoing = if require_observed {
                 graph
-                    .get(&K::from_kmer(reverse_kmer(current, k)))
+                    .get(&K::from_kmer(reverse))
                     .map_or(15, |rc| rc.incoming.reverse_bits() >> 4)
             } else {
                 15
@@ -1227,11 +1299,11 @@ fn get_unanchored_contig<K: GraphKey, Rank>(
                     .count()
             };
             // The used set always contains both orientations.
-            if incoming != 1 || used.contains(&node) {
+            if incoming != 1 || !used.insert(node) {
                 break;
             }
-            used.insert(node);
-            used.insert(reverse_kmer(node, k));
+            reverse = (reverse >> 2) | ((3 - (node & 3)) << (2 * k - 2));
+            used.insert(reverse);
             bases.push(base_char(node & 3) as char);
             weight += info.depth;
             current = node;
@@ -1276,7 +1348,7 @@ fn get_contigs<K: GraphKey, Rank>(
         .map(u32::from)
         .collect();
     let pos = if positions.len() > 1 {
-        quartile(&positions).map(|q| q.1 as i32).unwrap_or(-1)
+        quartile(positions).map(|q| q.1 as i32).unwrap_or(-1)
     } else {
         -1
     };
@@ -1331,7 +1403,7 @@ fn write_trace<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
     trace_root: &Path,
     key: &str,
     graph: &Graph<K, Rank>,
-    seeds: &[(u128, u32, u16, u32, Rank)],
+    seeds: &[(K, u32, u16, u32, Rank)],
 ) -> io::Result<()> {
     let trace_dir = trace_root.join(key);
     fs::create_dir_all(&trace_dir)?;
@@ -1357,6 +1429,7 @@ fn write_trace<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
         "seed_rank\tkmer\tdepth\tposition\tref_depth\tgraph_rank"
     )?;
     for (rank, (kmer, depth, position, ref_depth, insertion)) in seeds.iter().enumerate() {
+        let kmer: u128 = (*kmer).into();
         writeln!(
             seed_out,
             "{rank}\t{kmer}\t{depth}\t{position}\t{ref_depth}\t{insertion}"
@@ -1465,20 +1538,26 @@ fn process_locus(
         return Ok((key.to_owned(), "no reads".to_owned(), 0));
     }
     drop(timer);
+    let mut reference = Reference::new(ref_path);
     let mut k = args.ka;
     if k == 0 {
         let _timer = profile::start(Stage::AutoK);
         k = calculate_kmer_size(
-            ref_path, &reads, slice_len, args.k_min, args.k_max, args.limit,
+            &mut reference,
+            &reads,
+            slice_len,
+            args.k_min,
+            args.k_max,
+            args.limit,
         )?;
     }
     if let Some(trace_root) = &args.trace_dir {
         write_read_trace(trace_root, key, &raw_reads, k)?;
     }
     if k <= 32 {
-        assemble_locus::<u64>(args, key, ref_path, raw_reads, &reads, slice_len, k)
+        assemble_locus::<u64>(args, key, reference, raw_reads, &reads, slice_len, k)
     } else {
-        assemble_locus::<u128>(args, key, ref_path, raw_reads, &reads, slice_len, k)
+        assemble_locus::<u128>(args, key, reference, raw_reads, &reads, slice_len, k)
     }
 }
 
@@ -1486,7 +1565,7 @@ fn process_locus(
 // read graph. Reference-only nodes were never eligible for graph traversal.
 fn project_reference<K: GraphKey, Rank>(
     graph: &mut Graph<K, Rank>,
-    path: &Path,
+    reference: &mut Reference<'_>,
     k: usize,
     cache: Option<&Path>,
 ) -> io::Result<u32> {
@@ -1501,49 +1580,57 @@ fn project_reference<K: GraphKey, Rank>(
         }
     };
     if cache.is_some() {
-        let (reference, count) = make_ref_dict(path, k, cache)?;
+        let (reference, count) = make_ref_dict(reference.path, k, cache)?;
         for (key, info) in reference {
             update(key, info.position, info.reverse, info.depth);
         }
         Ok(count)
     } else {
-        visit_reference(path, k, |key, pos, rev| update(key, pos, rev, 1))
+        visit_reference(reference, k, |key, pos, rev| update(key, pos, rev, 1))
     }
 }
 
 fn assemble_locus<K: GraphKey>(
     args: &Args,
     key: &str,
-    ref_path: &Path,
+    reference: Reference<'_>,
     raw_reads: Vec<String>,
     reads: &AHashMap<String, u32>,
     slice_len: usize,
     k: usize,
 ) -> io::Result<(String, String, u32)> {
     let timer = profile::start(Stage::Graph);
-    if let Some(graph) = compact_graph::<K>(&raw_reads, k) {
+    if let Some(mut graph) = compact_graph::<K>(&raw_reads, k) {
+        if args.trace_dir.is_some() {
+            materialize_ranks(&mut graph);
+        }
         drop(timer);
         drop(raw_reads);
-        assemble_graph(args, key, ref_path, graph, reads, slice_len, k)
+        assemble_graph(args, key, reference, graph, reads, slice_len, k)
     } else {
         let graph = wide_graph::<K>(&raw_reads, k)?;
         drop(timer);
         drop(raw_reads);
-        assemble_graph(args, key, ref_path, graph, reads, slice_len, k)
+        assemble_graph(args, key, reference, graph, reads, slice_len, k)
     }
 }
 
 fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
     args: &Args,
     key: &str,
-    ref_path: &Path,
+    mut reference: Reference<'_>,
     mut graph: Graph<K, Rank>,
     reads: &AHashMap<String, u32>,
     slice_len: usize,
     k: usize,
 ) -> io::Result<(String, String, u32)> {
-    let ref_count =
-        project_reference(&mut graph, ref_path, k, args.reference_cache_dir.as_deref())?;
+    let ref_count = project_reference(
+        &mut graph,
+        &mut reference,
+        k,
+        args.reference_cache_dir.as_deref(),
+    )?;
+    drop(reference);
     let best_path = args.output.join("results").join(format!("{key}.fasta"));
     let all_path = args.output.join("contigs_all").join(format!("{key}.fasta"));
     let soft = if args.soft_boundary == -1 {
@@ -1560,9 +1647,10 @@ fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
         return Ok((key.to_owned(), "insufficient genomic kmers".to_owned(), 0));
     }
     let depths: Vec<u32> = graph.values().map(|info| info.depth).collect();
-    let q = quartile(&depths).expect("non-empty graph");
+    let q = quartile(depths).expect("non-empty graph");
     let upper = ((q.2 - q.0) * 1.5 + q.2) as u32;
-    for info in graph.values_mut() {
+    let mut seeds = Vec::new();
+    for (&key, info) in &mut graph {
         if info.ref_depth != 0 {
             info.ref_depth = if info.depth > args.limit {
                 (ref_count as f64
@@ -1574,20 +1662,22 @@ fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
             };
         }
         info.depth = info.depth.min(upper);
+        // Exon also visits one orientation per unanchored k-mer.
+        if (info.position > 1 && info.position < 1000 && !info.reverse)
+            || (args.exhaust_seeds
+                && info.ref_depth == 0
+                && key.into() <= reverse_kmer(key.into(), k))
+        {
+            seeds.push((
+                key,
+                info.depth,
+                info.position,
+                info.ref_depth,
+                info.insertion_order,
+            ));
+        }
     }
-    let mut seeds: Vec<_> = graph
-        .iter()
-        .filter(|(key, v)| {
-            (v.position > 1 && v.position < 1000 && !v.reverse)
-                // Recruited reads can encode a conserved protein while sharing
-                // no exact nucleotide seed with the reference. Exon mode must
-                // also visit their supported graph components. One orientation
-                // per unanchored kmer avoids duplicate reverse searches.
-                || (args.exhaust_seeds && v.ref_depth == 0 && (**key).into() <= reverse_kmer((**key).into(), k))
-        })
-        .map(|(&kmer, v)| (kmer.into(), v.depth, v.position, v.ref_depth, v.insertion_order))
-        .collect();
-    seeds.sort_by(|a, b| (b.3, b.1, a.4).cmp(&(a.3, a.1, b.4)));
+    seeds.sort_unstable_by(|a, b| (b.3, b.1, a.4, a.0).cmp(&(a.3, a.1, b.4, b.0)));
     if let Some(trace_root) = &args.trace_dir {
         write_trace(trace_root, key, &graph, &seeds)?;
     }
@@ -1598,7 +1688,7 @@ fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
     let initial = seeds.len();
     // Seed rank also answers membership queries. Discard sorting and trace
     // metadata before traversal, retaining the original rank for each key.
-    let mut seeds: Vec<K> = seeds.into_iter().map(|s| K::from_kmer(s.0)).collect();
+    let mut seeds: Vec<K> = seeds.into_iter().map(|s| s.0).collect();
     let seed_ranks: AHashMap<K, usize> =
         seeds.iter().enumerate().map(|(i, &key)| (key, i)).collect();
     let mut high = Vec::new();
@@ -1607,6 +1697,7 @@ fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
     drop(timer);
     let timer = profile::start(Stage::Walk);
     let mut cursor = 0;
+    let mut scratch = AHashSet::new();
     loop {
         let starting_seed = if args.exhaust_seeds {
             while cursor < seeds.len() && visited_seeds[cursor] {
@@ -1633,7 +1724,7 @@ fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
             soft,
         };
         let (candidates, used, position) = if args.exhaust_seeds {
-            get_unanchored_contig(search, true)
+            get_unanchored_contig(search, true, std::mem::take(&mut scratch))
         } else {
             get_contigs(search)
         };
@@ -1648,7 +1739,13 @@ fn assemble_graph<K: GraphKey, Rank: Copy + Ord + std::fmt::Display>(
                 }
             }
         }
-        if !args.exhaust_seeds {
+        if args.exhaust_seeds {
+            // Iteration scans the table capacity. Avoid retaining a very long
+            // walk's allocation for every subsequent short fragment.
+            if used.capacity() <= 256 {
+                scratch = used;
+            }
+        } else {
             seeds.retain(|&seed| {
                 let key = seed.into();
                 key != starting_seed
@@ -1769,7 +1866,9 @@ mod tests {
     use super::*;
 
     fn make_graph<K: GraphKey>(reads: &[String], k: usize) -> Graph<K> {
-        compact_graph(reads, k).expect("small fixture")
+        let mut graph = compact_graph(reads, k).expect("small fixture");
+        materialize_ranks(&mut graph);
+        graph
     }
 
     #[test]
@@ -1797,12 +1896,75 @@ mod tests {
     }
 
     #[test]
+    fn quartiles_preserve_half_boundaries() {
+        assert_eq!(quartile(vec![]), None);
+        assert_eq!(quartile(vec![7]), Some((7., 7., 7., 8)));
+        assert_eq!(quartile(vec![8, 1, 4, 2]), Some((1.5, 3., 6., 9)));
+        assert_eq!(quartile(vec![3, 8, 1, 4, 2]), Some((1.5, 3., 6., 9)));
+    }
+
+    #[test]
+    fn auto_k_matches_across_counting_strategies() {
+        let template = "AAAACGTCTAGGTGTGCCCCAAAACGTCCGATATCGGTCCACTGGTGGCGATGTCGATAGTACT";
+        let mut reads = AHashMap::new();
+        for i in 0..12 {
+            let mut seq = template.as_bytes().to_vec();
+            seq[i] = if seq[i] == b'A' { b'C' } else { b'A' };
+            reads.insert(String::from_utf8(seq).unwrap(), 1);
+        }
+        // Repeating the reference switches to read-side indexing without
+        // changing the ratio between any two candidate scores.
+        let short = vec![template.as_bytes().to_vec()];
+        let long = vec![template.as_bytes().to_vec(); 12];
+        for limit in [0, 2, 11, 12, u32::MAX] {
+            for min in [21, 31, 33] {
+                let choose = |seqs: &[Vec<u8>]| {
+                    select_k::<u128>(seqs, &reads, template.len(), min, 51, limit).unwrap()
+                };
+                let k = choose(&short);
+                assert_eq!(k, choose(&long));
+                if limit == 2 {
+                    assert!(k > min);
+                }
+                if min <= 32 {
+                    for seqs in [&short, &long] {
+                        assert_eq!(
+                            k,
+                            select_k::<u64>(seqs, &reads, template.len(), min, 51, limit).unwrap()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_order_matches_dense_order_after_filtering() {
+        let reads = ["AACGTTGT", "CCCGTATC", "TATTACAG", "AACGTTGT"].map(String::from);
+        for k in 1..=7 {
+            let graph = compact_graph::<u64>(&reads, k).unwrap();
+            let wide = wide_graph::<u64>(&reads, k).unwrap();
+            for limit in 0..=2 {
+                let mut keys: Vec<_> = graph
+                    .iter()
+                    .filter(|(_, v)| v.depth > limit)
+                    .map(|(&key, _)| key)
+                    .collect();
+                keys.sort_unstable_by_key(|key| (graph[key].insertion_order, *key));
+                assert!(keys
+                    .windows(2)
+                    .all(|w| wide[&w[0]].insertion_order < wide[&w[1]].insertion_order));
+            }
+        }
+    }
+
+    #[test]
     fn canonical_auto_k_counts_match_explicit_strands() {
         let read = "AAAACGTCTAGGTGTGCCCCAAAACGTCCGATATCGGTCCACTGGTGGCGATGTCGATAGTACT";
         let rc = reverse_complement(read);
         for k in (1..=63).step_by(2) {
             let mut observed = BTreeMap::new();
-            canonical_windows(read.as_bytes(), k, |key| {
+            canonical_windows::<u128>(read.as_bytes(), k, |key| {
                 *observed.entry(key).or_insert(0u32) += 1;
             });
             let mut original = BTreeMap::new();
@@ -1834,7 +1996,10 @@ mod tests {
         let reads = ["TTCGGGACGTTCC".to_owned(), "TTAAATTCG".to_owned()];
         let run = |dir: Option<&Path>| -> io::Result<_> {
             let mut graph = make_graph::<u64>(&reads, 5);
-            assert_eq!(project_reference(&mut graph, &path, 5, dir)?, 2);
+            assert_eq!(
+                project_reference(&mut graph, &mut Reference::new(&path), 5, dir)?,
+                2
+            );
             Ok(graph
                 .into_iter()
                 .map(|(key, n)| (key, (n.position, n.reverse, n.ref_depth)))
@@ -1978,18 +2143,18 @@ mod tests {
             soft: 0,
         };
         assert_eq!(
-            get_unanchored_contig(search(&graph), false).0[0].sequence,
+            get_unanchored_contig(search(&graph), false, AHashSet::new()).0[0].sequence,
             "AACGAT"
         );
         assert_eq!(
-            get_unanchored_contig(search(&graph), true).0[0].sequence,
+            get_unanchored_contig(search(&graph), true, AHashSet::new()).0[0].sequence,
             "AACGATC"
         );
         let mut actual_branch = raw;
         actual_branch.push("AACGATT".into());
         let graph = make(&actual_branch);
         assert_eq!(
-            get_unanchored_contig(search(&graph), true).0[0].sequence,
+            get_unanchored_contig(search(&graph), true, AHashSet::new()).0[0].sequence,
             "AACGAT"
         );
     }
@@ -2011,6 +2176,7 @@ mod tests {
                 soft: 0,
             },
             false,
+            AHashSet::new(),
         );
         assert_eq!(position, -2);
         assert_eq!(paths[0].sequence, "AAA");
@@ -2027,6 +2193,7 @@ mod tests {
                 soft: 0,
             },
             false,
+            AHashSet::new(),
         );
         assert!(used.len() <= graph.len());
         assert!(paths[0].sequence.len() <= graph.len() + 3);

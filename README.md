@@ -32,14 +32,14 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.13 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.13) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and reuses v1.7.11 dictionaries.
+The [v1.7.14 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.14) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and reuses v1.7.11 dictionaries.
 
-[Gene and Exon assembly](docs/assembler_EN.md#gene-assembly) now sorts only new graph nodes per read and uses less memory. The command line and sample scheduling are unchanged.
+[Gene and Exon assembly](docs/assembler_EN.md#gene-assembly) now builds the graph directly from rolling k-mers and reuses reference sequences for automatic k selection and projection. The command line and sample scheduling are unchanged.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.13/TipSeek-v1.7.13-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.13-linux-x86_64.tar.gz
-cd TipSeek-v1.7.13-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.14/TipSeek-v1.7.14-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.7.14-linux-x86_64.tar.gz
+cd TipSeek-v1.7.14-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -48,7 +48,7 @@ cli/tipseek --version
 For a source build, install Git, Rust via rustup, a C/C++ compiler and the zlib development files. The workspace requires Rust 1.100.1 or later and pins 1.100.1 for reproducible builds. On Linux, install the optional ISA-L development headers before building to enable accelerated gzip input (Debian/Ubuntu package `libisal-dev`). When building a tagged release as shown below, rustup uses the toolchain pinned in that tag.
 
 ```bash
-git clone --branch v1.7.13 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.7.14 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -164,7 +164,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.13) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.13).
+> TipSeek contributors (2026). *TipSeek* (v1.7.14) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.14).
 
 ## Acknowledgements and license
 

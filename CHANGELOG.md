@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.14 — Faster Gene and Exon assembly
+
+- Assembler P1 streams edges directly into the graph and uses 64-bit rolling windows through k = 32. Larger k values use 128-bit windows.
+- Automatic k selection chooses which side to index based on the number of read and reference windows. Reference projection reuses normalized sequences.
+- The assembler resolves seed ties by first read and numeric k-mer, reconstructs exact node ranks for traces, sorts depth values once and reuses traversal buffers.
+- Sample scheduling, assembly decisions, file formats and the dedicated UCE assembler are unchanged. PGO remains optional.
+
 ## v1.7.13 — Faster Gene and Exon assembly
 
 - The Gene and Exon assembler sorts only newly discovered k-mers per read. It counts each destination once per read and retains all incoming edges and the original seed ordering.
