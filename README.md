@@ -18,7 +18,7 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ## Choose a workflow
 
-Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common options and `cli/tipseek exon --help-all` for the full list. Existing commands and stage chains still work. See the [v1.8.2 command reference](manual/EN_US/command_line.md#workflow-shortcuts) for equivalent commands.
+Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common options and `cli/tipseek exon --help-all` for the full list. Existing commands and stage chains still work. See the [v1.8.3 command reference](manual/EN_US/command_line.md#workflow-shortcuts) for equivalent commands.
 
 | Goal | Command | Main output |
 | --- | --- | --- |
@@ -34,14 +34,16 @@ Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common o
 
 ### Linux x86_64
 
-The [v1.8.2 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and can reuse existing v7 dictionaries.
+The [v1.8.3 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.3) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions.
 
-[MainFilter V4](docs/filter_EN.md#mainfilter-index) reduces peak memory when building a Gene or Exon reference index. Use `--workflow-profile` to [inspect index timings and memory use](manual/EN_US/output.md#performance). [Gene and Exon assembly](docs/assembler_EN.md#gene-assembly), sample scheduling and biological thresholds are unchanged.
+[miniprot Batch V5](docs/exon_EN.md#optional-miniprot-batching) speeds up Exon refinement by reusing protein seeds and seeds from identical intervals within a candidate. If a batch fails, TipSeek retries it with the bundled V4 helper, then calls miniprot individually if needed. Candidate ranking, scoring thresholds and worker allocation are unchanged.
+
+[MainFilter V4](docs/filter_EN.md#mainfilter-index) can reuse existing v7 reference indexes. Use `--workflow-profile` to [inspect index timings and memory use](manual/EN_US/output.md#performance).
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.2/TipSeek-v1.8.2-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.8.2-linux-x86_64.tar.gz
-cd TipSeek-v1.8.2-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.3/TipSeek-v1.8.3-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.8.3-linux-x86_64.tar.gz
+cd TipSeek-v1.8.3-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -50,7 +52,7 @@ cli/tipseek --version
 For a source build, install Git, Rust via rustup, a C/C++ compiler and the zlib development files. The workspace requires Rust 1.100.1 or later and pins 1.100.1 for reproducible builds. On Linux, install the optional ISA-L development headers before building to enable accelerated gzip input (Debian/Ubuntu package `libisal-dev`). When building a tagged release as shown below, rustup uses the toolchain pinned in that tag.
 
 ```bash
-git clone --branch v1.8.2 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.8.3 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -107,7 +109,7 @@ cli/tipseek exon \
 
 TipSeek translates coding nucleotide references by default. For references that contain introns, supply matching protein FASTAs with `--proteins DIR`. Look in `exon_out/exon/` for annotations. Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` for the next step.
 
-The Linux package automatically enables [miniprot Batch V4](docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually.
+The Linux package automatically enables [miniprot Batch V5](docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually.
 
 SCO automatically shares reference coordinates across samples within a family. To [reuse projections across commands](docs/exon_EN.md#reuse-protein-projections), set `export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"` before running Exon and SCO. The disk cache is off by default.
 
@@ -166,7 +168,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.8.2) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2).
+> TipSeek contributors (2026). *TipSeek* (v1.8.3) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.3).
 
 ## Acknowledgements and license
 

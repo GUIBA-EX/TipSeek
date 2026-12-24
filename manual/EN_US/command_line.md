@@ -141,13 +141,13 @@ cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA
 
 To reuse protein projections across commands, set `TIPSEEK_PROJECTION_CACHE` to the same trusted, writable directory outside the run and output directories before running Exon and SCO. The disk cache is off by default. See [projection reuse and hit rates](../../docs/exon_EN.md#reuse-protein-projections).
 
-The Linux package automatically enables [miniprot Batch V4](../../docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually. Incompatible helpers or failed batches fall back to individual calls. Run `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
+The Linux package automatically enables [miniprot Batch V5](../../docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually. If batching fails, TipSeek tries the packaged V4 fallback when available, then individual calls. Run `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
 
 ## 3. Subcommands and default workflows
 
 <a id="workflow-shortcuts"></a>
 
-### Workflow shortcuts in v1.8.2
+### Workflow shortcuts in v1.8.3
 
 Use `--workflow-profile` with `gene`, `exon`, `uce` or `sco` to [inspect timings, memory use, storage and cache activity](output.md#performance).
 
@@ -359,7 +359,7 @@ cli/tipseek stats \
 
 ## 7. Parameter reference
 
-The tables below list the main public options and current defaults. In v1.8.2, run `cli/tipseek --help-all` for the complete option index.
+The tables below list the main public options and current defaults. In v1.8.3, run `cli/tipseek --help-all` for the complete option index.
 
 ### 7.1 General input and parallelism
 

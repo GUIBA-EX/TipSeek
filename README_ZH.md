@@ -18,7 +18,7 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ## 选择工作流
 
-运行 `cli/tipseek --help` 查看工作流，`cli/tipseek help exon` 查看常用参数，`cli/tipseek exon --help-all` 查看完整选项。v1.8.2 保留原有命令和阶段组合，详见[新旧命令对照](manual/ZH_CN/command_line.md#workflow-shortcuts)。
+运行 `cli/tipseek --help` 查看工作流，`cli/tipseek help exon` 查看常用参数，`cli/tipseek exon --help-all` 查看完整选项。v1.8.3 保留原有命令和阶段组合，详见[新旧命令对照](manual/ZH_CN/command_line.md#workflow-shortcuts)。
 
 | 研究目的 | 命令或参数 | 主要输出 |
 | --- | --- | --- |
@@ -34,14 +34,16 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ### Linux x86_64 预编译版
 
-[v1.8.2 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/` 与 `optional/` 的相对位置。预编译包内含 ISA-L，设置 `TIPSEEK_DISABLE_ISAL=1` 可切换到 zlib-ng 或系统 zlib。MainFilter 自动选择处理器支持的指令集，可复用已有的 v7 字典。
+[v1.8.3 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.3) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/` 与 `optional/` 的相对位置。预编译包内含 ISA-L，设置 `TIPSEEK_DISABLE_ISAL=1` 可切换到 zlib-ng 或系统 zlib。MainFilter 自动选择处理器支持的指令集。
 
-[MainFilter V4](docs/filter_ZH.md#mainfilter-index) 降低了 Gene 和 Exon 首次建立参考索引时的峰值内存。加上 `--workflow-profile` 可[查看索引各阶段耗时和内存用量](manual/ZH_CN/output.md#performance)。[Gene 和 Exon 组装](docs/assembler_ZH.md#gene-组装)、样本调度和生物学判定阈值保持不变。
+[miniprot Batch V5](docs/exon_ZH.md#可选的-miniprot-批处理) 在 Exon 精细比对中复用参考蛋白种子和同一候选区间的核酸种子。批次失败时，程序先尝试随包提供的 V4，仍失败则逐条调用 miniprot。候选排名、评分阈值和进程分配保持不变。
+
+[MainFilter V4](docs/filter_ZH.md#mainfilter-index) 支持复用已有的 v7 参考索引。加上 `--workflow-profile` 可[查看索引各阶段耗时和内存用量](manual/ZH_CN/output.md#performance)。
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.2/TipSeek-v1.8.2-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.8.2-linux-x86_64.tar.gz
-cd TipSeek-v1.8.2-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.3/TipSeek-v1.8.3-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.8.3-linux-x86_64.tar.gz
+cd TipSeek-v1.8.3-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -50,7 +52,7 @@ cli/tipseek --version
 安装 Git、C/C++ 编译器和 zlib 开发包，并通过 rustup 安装 Rust。工作区要求 Rust 1.100.1 或更新版本，默认固定使用 1.100.1。Linux 上可在构建前安装 ISA-L 开发包（Debian/Ubuntu 使用 `libisal-dev`），启用 gzip 加速。按下例编译已发布版本时，rustup 会使用对应标签指定的工具链。
 
 ```bash
-git clone --branch v1.8.2 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.8.3 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -107,7 +109,7 @@ cli/tipseek exon \
 
 TipSeek 默认将编码区核酸参考翻译为蛋白质。若参考序列含有内含子，可用 `--proteins DIR` 提供对应的蛋白质 FASTA。注释结果位于 `exon_out/exon/`。如需重建 SCO，请保留 `exon_out/gene/`、`exon_out/exon/` 及各样本目录下的 `filtered_pe/`。
 
-Linux 预编译包会自动启用 [miniprot Batch V4](docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。
+Linux 预编译包会自动启用 [miniprot Batch V5](docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。
 
 SCO 自动在同一家族的样本间共享参考坐标。要在不同命令之间[复用投影](docs/exon_ZH.md#复用参考蛋白投影)，请在运行前设置 `export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"`。默认不写入持久缓存。
 
@@ -166,7 +168,7 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 
 请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
 
-> TipSeek contributors (2026). *TipSeek* (v1.8.2) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2).
+> TipSeek contributors (2026). *TipSeek* (v1.8.3) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.3).
 
 ## 致谢与许可
 

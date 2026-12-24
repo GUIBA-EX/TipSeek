@@ -87,7 +87,7 @@ TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 
 ### Linux 预编译包
 
-请单独安装 miniprot 0.18-r281。若发行包带有 Batch V4、V3 或 V2，程序会从 `cli/bin/gene_workflow` 所在位置自动找到同一包内的 `optional/tipseek-miniprot-batch`。请保留目录结构。缺少兼容组件时自动逐条调用 miniprot。
+请单独安装 miniprot 0.18-r281。v1.8.3 Linux 预编译包默认使用 `optional/tipseek-miniprot-batch`（V5），并提供 `optional/tipseek-miniprot-batch-v4` 用于回退。请保留 `cli/` 与 `optional/` 的相对位置。已有的 V2、V3 和 V4 组件仍可使用。
 
 ### 从源码构建
 
@@ -102,13 +102,23 @@ export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
 
 运行上文的 Exon 命令时使用 `cli/tipseek`，并用 `--gene-miniprot` 指定同一个 miniprot。构建脚本下载并核验固定的 v0.18 源码包，也可用 `--archive /path/to/v0.18.tar.gz` 离线构建。分发组件时保留随附的 `LICENSE.miniprot`。
 
-当前源码构建 Batch V4。每个家族先做蛋白预筛选，再按原始顺序将通过的候选送入助手。V4 和 V3 每批最多 128 条，V2 和显式指定的 V1 每批最多 64 条。不同家族的候选不会混入同一批。每个候选仍独立比对、排名和编号。稀疏匹配时，助手用倒排索引定位共享种子的蛋白，保留原始种子的全部位置和重复次数。程序核验整批响应后，按原始候选顺序写出结果，包括未通过筛选的记录。
+当前源码默认构建 Batch V5。每个家族先做蛋白预筛选，再按原始顺序将通过的候选送入助手。V5、V4 和 V3 每批最多 128 条，V2 和显式指定的 V1 每批最多 64 条。不同家族的候选不会混入同一批。每个候选仍独立比对、排名和编号。稀疏匹配时，助手用倒排索引定位共享种子的蛋白，保留原始种子的全部位置和重复次数。程序核验整批响应后，按原始候选顺序写出结果，包括未通过筛选的记录。
 
-家族队列和 `-p` 的含义不变。家族工作线程直接读取原始候选和参考文件，共享按样本解析的组装标记。请在运行期间保持输入不变。补 N 复注释和影子验证仍逐条调用，批次失败或响应不完整时自动逐条重试。命令记录和 stderr 可能不同。
+V5 在同一批内复用已排序的蛋白种子，仅在同一候选、同一链和完全相同的区间内复用核酸种子。相同种子的所有位置按组配对后交回 miniprot 排序。切换候选时立即清空区间缓存。
 
-设置 `TIPSEEK_EXON_PROFILE=1` 可查看 `EXON_COUNT` 和 `EXON_PROFILE`。前者记录候选数、通过数、批次调用数、回退候选数等。后者的 `wall.*` 为阶段墙钟时间，`worker.*` 和 `helper.*` 为累计秒数。筛选计时包含翻译和匹配，助手的运行时间包含在等待时间内，不能直接相加。助手内部计时仅适用于 V4。
+如需安装两种组件，运行以下命令。GCC 可选参数为 `--lto`、`--native`（仅限本机）和 `--pgo-training-dir DIR`。PGO 训练目录中需包含同名配对的目标 `.fa` 和蛋白 `.faa`。默认构建不使用这些参数。
 
-设置 `TIPSEEK_MINIPROT_BATCH=off` 可禁用批处理。显式指定路径时优先使用该组件，也可指定兼容的 V1 文件模式组件。显式路径无效时逐条调用。用 `unset TIPSEEK_MINIPROT_BATCH` 恢复自动发现。
+```bash
+python3 scripts/miniprot_batch/build.py --output optional/tipseek-miniprot-batch
+python3 scripts/miniprot_batch/build.py --v4 --output optional/tipseek-miniprot-batch-v4
+unset TIPSEEK_MINIPROT_BATCH
+```
+
+家族队列和 `-p` 的含义不变。家族工作线程直接读取原始候选和参考文件，共享按样本解析的组装标记。请在运行期间保持输入不变。补 N 复注释和影子验证仍逐条调用。自动发现时，若主组件缺失、版本不兼容或 V5 批次失败，程序会尝试同包内通过版本核验的 V4。所有可用组件均失败时，整批改为逐条调用。显式指定路径时不尝试同包内的其他组件。命令记录和 stderr 可能不同。
+
+设置 `TIPSEEK_EXON_PROFILE=1` 可查看 `EXON_COUNT` 和 `EXON_PROFILE`。前者记录候选数、通过数、批次调用数、回退候选数等。后者的 `wall.*` 为阶段墙钟时间，`worker.*` 和 `helper.*` 为累计秒数。筛选计时包含翻译和匹配，助手的运行时间包含在等待时间内，不能直接相加。V4 和 V5 提供内部计时。V5 将 `helper.map` 细分为 `helper.anchors`、`helper.chaining`、`helper.refinement`（含重新链化）和 `helper.dp_extension`（含最终排序）。`refine_protein_*` 和 `refine_interval_*` 分别统计蛋白和区间缓存的命中与未命中次数。`v4_retry_targets` 和 `fallback_targets` 分别统计转交 V4 和逐条重试的候选数。
+
+如需固定使用 V4，在预编译包根目录运行 `export TIPSEEK_MINIPROT_BATCH="$PWD/optional/tipseek-miniprot-batch-v4"`。运行 `export TIPSEEK_MINIPROT_BATCH=off` 可禁用批处理。显式路径也可指定 V1 文件模式组件。路径无效时逐条调用 miniprot。用 `unset TIPSEEK_MINIPROT_BATCH` 恢复自动发现。
 
 ## 实现方法
 

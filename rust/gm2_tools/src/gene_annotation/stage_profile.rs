@@ -42,6 +42,10 @@ stages! {
     SKETCH => "helper.target_sketch",
     LOOKUP => "helper.seed_merge",
     MAP => "helper.map",
+    ANCHORS => "helper.anchors",
+    CHAIN => "helper.chaining",
+    REFINE => "helper.refinement",
+    DP => "helper.dp_extension",
     EMIT => "helper.emit",
     PARSE => "worker.parse_models",
     WRITE => "worker.write_models",
@@ -75,6 +79,11 @@ counters! {
     CANDIDATES => "candidates",
     ACCEPTED => "accepted",
     BATCHES => "batch_calls",
+    V4_RETRIES => "v4_retry_targets",
+    AA_HIT => "refine_protein_hits",
+    AA_MISS => "refine_protein_misses",
+    NT_HIT => "refine_interval_hits",
+    NT_MISS => "refine_interval_misses",
     RETRIES => "fallback_targets",
     QUERIES => "protein_queries",
     HITS => "shared_seed_queries",
@@ -87,17 +96,48 @@ pub(super) fn screen_times((translate, lookup): (std::time::Duration, std::time:
     MATCH.nanos.fetch_add(lookup.as_nanos() as u64, Relaxed);
 }
 
-pub(super) fn helper_stats([panel, sketch, lookup, map, emit, queries, hits, sparse]: [u64; 8]) {
+pub(super) fn helper_stats(
+    [
+        panel,
+        sketch,
+        lookup,
+        map,
+        emit,
+        queries,
+        hits,
+        sparse,
+        anchors,
+        chain,
+        refine,
+        dp,
+        aa_hit,
+        aa_miss,
+        nt_hit,
+        nt_miss,
+    ]: [u64; 16],
+) {
     for (stage, value) in [
         (&PANEL, panel),
         (&SKETCH, sketch),
         (&LOOKUP, lookup),
         (&MAP, map),
+        (&ANCHORS, anchors),
+        (&CHAIN, chain),
+        (&REFINE, refine),
+        (&DP, dp),
         (&EMIT, emit),
     ] {
         stage.nanos.fetch_add(value, Relaxed);
     }
-    for (counter, value) in [(&QUERIES, queries), (&HITS, hits), (&SPARSE, sparse)] {
+    for (counter, value) in [
+        (&QUERIES, queries),
+        (&HITS, hits),
+        (&SPARSE, sparse),
+        (&AA_HIT, aa_hit),
+        (&AA_MISS, aa_miss),
+        (&NT_HIT, nt_hit),
+        (&NT_MISS, nt_miss),
+    ] {
         counter.1.fetch_add(value, Relaxed);
     }
 }

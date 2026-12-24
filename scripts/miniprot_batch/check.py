@@ -21,6 +21,8 @@ def check(stock, batch, root):
         dna[:90], dna[:210] + "GT" + "N" * 800 + "AG" + dna[210:],
         dna[:65] + dna[66:], dna + dna, "ACGT" * 32, dna[:19],
         dna * 8, "N" * 500, dna[:241], "N" + dna[1:],
+        # Same coordinates, different sequence, then return to the original.
+        dna, dna[:111] + "N" * 30 + dna[141:], dna,
     ]
     expected = bytearray()
     targets = root / "batch.fa"
@@ -49,6 +51,22 @@ def check(stock, batch, root):
                             capture_output=True, check=True)
     if repeat.stderr or repeat.stdout != expected * 12 + b"##tipseek-batch-end\n":
         raise RuntimeError("state leaked across candidates")
+    # Profiling must never leak metadata into the candidate blocks.
+    version = subprocess.check_output([batch, "--version"]).split()[0]
+    if version in (b"tipseek-batch-v4", b"tipseek-batch-v5"):
+        result = subprocess.run([batch, "50000", "-", queries, "--profile"], input=records * 2,
+                                capture_output=True, check=True)
+        body, marker, trailer = result.stdout.partition(b"##tipseek-profile ")
+        if result.stderr or body != expected * 2 or not marker:
+            raise RuntimeError("profiling changed GFF3 output")
+        line, end = trailer.split(b"\n", 1)
+        fields = list(map(int, line.split(b" ")))
+        v5 = version == b"tipseek-batch-v5"
+        if end != b"##tipseek-batch-end\n" or len(fields) != (16 if v5 else 8):
+            raise RuntimeError("invalid profile trailer")
+        if v5 and (sum(fields[8:12]) > fields[3] or min(fields[12:]) <= 0
+                   or sum(fields[12:14]) != sum(fields[14:16])):
+            raise RuntimeError("invalid V5 phase times or refinement cache counts")
     # An entirely seedless panel must still emit the stock no-hit records.
     queries.write_text(">no_seeds\nXXXXXXXXXXXXXXXXXXXX\n")
     single.write_text(f">empty\n{dna}\n")

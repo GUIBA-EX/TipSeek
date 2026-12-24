@@ -19,6 +19,13 @@ static inline uint64_t now_ns(void)
     return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+#ifdef TS_V5
+uint64_t ts_now_ns(void) { return now_ns(); }
+extern uint64_t ts_phase_ns[4];
+extern uint64_t ts_cache[4];
+void ts_new_target(void);
+void ts_release(void);
+#endif
 
 extern uint32_t *mp_idx_boff(const mp_ntdb_t *, int32_t, uint32_t *);
 
@@ -252,7 +259,11 @@ static int align_one(mp_ntdb_t *target, panel_t *panel, const mp_mapopt_t *opt)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--version")) {
+#ifdef TS_V5
+        puts("tipseek-batch-v5 " MP_VERSION);
+#else
         puts("tipseek-batch-v4 " MP_VERSION);
+#endif
         return 0;
     }
     profiling = argc == 5 && !strcmp(argv[4], "--profile") && !strcmp(argv[2], "-");
@@ -285,16 +296,29 @@ int main(int argc, char **argv)
         view.n_ctg = 1;
         view.ctg = all->ctg + i;
         view.l_seq = view.ctg->len;
+#ifdef TS_V5
+        ts_new_target();
+#endif
         failed = !view.l_seq || align_one(&view, &panel, &opt);
     }
+#ifdef TS_V5
+    ts_release();
+#endif
     release_panel(&panel);
     mp_ntseq_destroy(all);
     if (failed) return 1;
-    if (profiling) printf("##tipseek-profile %llu %llu %llu %llu %llu %llu %llu %llu\n",
+    if (profiling) printf("##tipseek-profile %llu %llu %llu %llu %llu %llu %llu %llu",
         (unsigned long long)prepare_ns, (unsigned long long)sketch_ns,
         (unsigned long long)lookup_ns, (unsigned long long)map_ns,
         (unsigned long long)emit_ns, (unsigned long long)queries,
         (unsigned long long)hits, (unsigned long long)sparse_targets);
+#ifdef TS_V5
+    if (profiling)
+        for (int i = 0; i < 4; ++i) printf(" %llu", (unsigned long long)ts_phase_ns[i]);
+    if (profiling)
+        for (int i = 0; i < 4; ++i) printf(" %llu", (unsigned long long)ts_cache[i]);
+#endif
+    if (profiling) putchar('\n');
     if (!strcmp(argv[2], "-")) puts("##tipseek-batch-end");
     return fflush(stdout) || ferror(stdout);
 }

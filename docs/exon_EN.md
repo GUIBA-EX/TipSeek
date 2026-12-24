@@ -87,7 +87,7 @@ TipSeek moves private GFF3 and raw alignment directories as units and checks ind
 
 ### Linux binary package
 
-Install miniprot 0.18-r281 separately. If the package includes Batch V4, V3 or V2, TipSeek finds `optional/tipseek-miniprot-batch` relative to the packaged `cli/bin/gene_workflow` executable. Keep these directories together. Without a compatible helper, TipSeek calls miniprot individually.
+Install miniprot 0.18-r281 separately. The v1.8.3 Linux package uses `optional/tipseek-miniprot-batch` (V5) by default and includes `optional/tipseek-miniprot-batch-v4` for retries. Keep `cli/` and `optional/` together. Older packages with a compatible V2, V3 or V4 helper still work.
 
 ### Source builds
 
@@ -102,13 +102,23 @@ export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
 
 Use `cli/tipseek` in the Exon command above with the same executable supplied via `--gene-miniprot`. The builder downloads and verifies the pinned v0.18 source. Pass `--archive /path/to/v0.18.tar.gz` to build offline. Include the accompanying `LICENSE.miniprot` when distributing the helper.
 
-The source build produces Batch V4. Each worker screens candidates before grouping accepted sequences in their original order within one family. V4 and V3 accept up to 128 targets per batch. V2 and explicitly selected V1 helpers accept up to 64. For sparse targets V4 uses an inverted index to identify proteins sharing a seed. It keeps every query seed occurrence and position. Mapping, ranking and GFF3 numbering remain independent for each target. The worker validates the complete response and restores the original candidate order, including rejected records.
+The source build defaults to Batch V5. Each worker screens candidates before grouping accepted sequences in their original order within one family. V5, V4 and V3 accept up to 128 targets per batch. V2 and explicitly selected V1 helpers accept up to 64. For sparse targets V4 and V5 use an inverted index to identify proteins sharing a seed. It keeps every query seed occurrence and position. Mapping, ranking and GFF3 numbering remain independent for each target. The worker validates the complete response and restores the original candidate order, including rejected records.
 
-The family queue and `-p` budget are unchanged. Workers read candidate and reference files directly and use assembly flags parsed once per sample. Keep inputs unchanged during annotation. Padded joins and shadow validation retain individual calls. Failed or incomplete batches retry individually. Command records and stderr can differ.
+V5 reuses sorted protein seeds within a batch and nucleotide seeds only for the same target, strand and interval. It joins equal seed groups before miniprot sorts the anchors. All cached target intervals expire at each target boundary.
 
-Set `TIPSEEK_EXON_PROFILE=1` for candidate, accepted target, batch and fallback counts under `EXON_COUNT`. Under `EXON_PROFILE`, `wall.*` measures elapsed seconds and `worker.*` and `helper.*` accumulate seconds across concurrent tasks. Screening includes translation and matching. Batch wait time includes helper execution. These nested times cannot be added together. Only V4 reports internal helper times.
+To package both helpers, run the commands below. The optional GCC flags `--lto`, `--native` (local CPU only) and `--pgo-training-dir DIR` are independent. PGO requires matching `.fa` target and `.faa` protein files in DIR. The default build uses none of these options.
 
-Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching. An explicit path takes precedence and can also select a compatible V1 file-based helper. An invalid override selects individual calls. Use `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
+```bash
+python3 scripts/miniprot_batch/build.py --output optional/tipseek-miniprot-batch
+python3 scripts/miniprot_batch/build.py --v4 --output optional/tipseek-miniprot-batch-v4
+unset TIPSEEK_MINIPROT_BATCH
+```
+
+The family queue and `-p` budget are unchanged. Workers read candidate and reference files directly and use assembly flags parsed once per sample. Keep inputs unchanged during annotation. Padded joins and shadow validation retain individual calls. In automatic mode, a missing or incompatible primary helper or a failed V5 batch can use a verified V4 helper in the same package. If no helper succeeds, the worker repeats the whole batch as individual calls. An explicit helper path bypasses the packaged fallback. Command records and stderr can differ.
+
+Set `TIPSEEK_EXON_PROFILE=1` for candidate, accepted target, batch and fallback counts under `EXON_COUNT`. Under `EXON_PROFILE`, `wall.*` measures elapsed seconds and `worker.*` and `helper.*` accumulate seconds across concurrent tasks. Screening includes translation and matching. Batch wait time includes helper execution. These nested times cannot be added together. V4 and V5 report internal helper times. V5 splits `helper.map` into `helper.anchors`, `helper.chaining`, `helper.refinement` (including rechaining) and `helper.dp_extension` (including final ranking). `refine_protein_*` and `refine_interval_*` count hits and misses. `v4_retry_targets` counts retries via V4 and `fallback_targets` counts retries via individual calls.
+
+To select V4 explicitly, run `export TIPSEEK_MINIPROT_BATCH="$PWD/optional/tipseek-miniprot-batch-v4"` from the package root. Use `export TIPSEEK_MINIPROT_BATCH=off` for individual miniprot calls. An explicit path can also select a V1 file-based helper. Invalid explicit paths fall back to individual calls. Run `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
 
 ## Method
 

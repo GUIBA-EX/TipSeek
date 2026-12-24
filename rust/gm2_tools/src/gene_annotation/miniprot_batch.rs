@@ -14,7 +14,8 @@ pub(super) struct Config {
 pub(super) struct Helper {
     path: PathBuf,
     pub(super) stream: bool,
-    v4: bool,
+    version: u8,
+    fallback: Option<PathBuf>,
     pub(super) limit: usize,
 }
 
@@ -28,7 +29,7 @@ fn packaged(exe: &Path) -> Option<PathBuf> {
         .parent()?
         .parent()?
         .join("optional/tipseek-miniprot-batch");
-    path.is_file().then_some(path)
+    Some(path)
 }
 
 fn discover(
@@ -45,40 +46,49 @@ fn discover(
         Some(value) => PathBuf::from(value),
         None => packaged(exe?)?,
     };
-    let result = Command::new(&path).arg("--version").output();
-    match result
-        .as_ref()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| o.stdout.as_slice())
-    {
-        Some(b"tipseek-batch-v4 0.18-r281\n") => Some(Helper {
-            path,
-            v4: true,
-            stream: true,
-            limit: V3_LIMIT,
-        }),
-        Some(b"tipseek-batch-v3 0.18-r281\n") => Some(Helper {
-            path,
-            v4: false,
-            stream: true,
-            limit: V3_LIMIT,
-        }),
-        Some(b"tipseek-batch-v2 0.18-r281\n") => Some(Helper {
-            path,
-            v4: false,
-            stream: true,
-            limit: LEGACY_LIMIT,
-        }),
-        Some(b"tipseek-batch-v1 0.18-r281\n") if explicit => Some(Helper {
-            path,
-            v4: false,
-            stream: false,
-            limit: LEGACY_LIMIT,
-        }),
-        _ => {
+    let primary = identify(&path, explicit);
+    // Explicit overrides select exactly that executable or individual calls.
+    let fallback = if !explicit && matches!(primary, None | Some(5)) {
+        let old = path.with_file_name("tipseek-miniprot-batch-v4");
+        (identify(&old, false) == Some(4)).then_some(old)
+    } else {
+        None
+    };
+    if let Some(version) = primary {
+        Some(Helper::new(path, version, fallback))
+    } else if let Some(old) = fallback {
+        Some(Helper::new(old, 4, None))
+    } else {
+        if explicit || path.exists() {
             eprintln!("Incompatible miniprot batch helper. Using individual calls.");
-            None
+        }
+        None
+    }
+}
+
+fn identify(path: &Path, explicit: bool) -> Option<u8> {
+    let out = Command::new(path).arg("--version").output().ok()?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    match out.stdout.as_slice() {
+        b"tipseek-batch-v5 0.18-r281\n" => Some(5),
+        b"tipseek-batch-v4 0.18-r281\n" => Some(4),
+        b"tipseek-batch-v3 0.18-r281\n" => Some(3),
+        b"tipseek-batch-v2 0.18-r281\n" => Some(2),
+        b"tipseek-batch-v1 0.18-r281\n" if explicit => Some(1),
+        _ => None,
+    }
+}
+
+impl Helper {
+    fn new(path: PathBuf, version: u8, fallback: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            version,
+            stream: version >= 2,
+            limit: if version >= 3 { V3_LIMIT } else { LEGACY_LIMIT },
+            fallback,
         }
     }
 }
@@ -132,6 +142,22 @@ pub(super) fn run(
     max_intron: usize,
     targets: &[(&str, &str)],
 ) -> io::Result<Vec<(AnnotationOutput, String)>> {
+    let result = run_once(helper, work, proteins, max_intron, targets);
+    if let (Err(_), Some(path)) = (&result, &helper.fallback) {
+        stage_profile::V4_RETRIES.add(targets.len());
+        let old = Helper::new(path.clone(), 4, None);
+        return run_once(&old, work, proteins, max_intron, targets);
+    }
+    result
+}
+
+fn run_once(
+    helper: &Helper,
+    work: &Path,
+    proteins: &Path,
+    max_intron: usize,
+    targets: &[(&str, &str)],
+) -> io::Result<Vec<(AnnotationOutput, String)>> {
     use std::process::Stdio;
     let path = if helper.stream {
         PathBuf::from("-")
@@ -147,13 +173,13 @@ pub(super) fn run(
     };
     let mut command = Command::new(&helper.path);
     command.arg(max_intron.to_string()).arg(&path).arg(proteins);
-    let profile = helper.v4 && stage_profile::enabled();
+    let profile = helper.version >= 4 && stage_profile::enabled();
     if profile {
         command.arg("--profile");
     }
     stage_profile::BATCHES.add(1);
     let result = if helper.stream {
-        // V2/V3 consume all input before emitting output. Close stdin even on
+        // Streaming helpers consume all input before emitting output. Close stdin even on
         // failure and always reap the child before attempting stock miniprot.
         let spawn = stage_profile::SPAWN.start();
         let mut child = command
@@ -215,10 +241,12 @@ pub(super) fn run(
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| invalid())?;
-        (
-            body.as_bytes(),
-            Some(fields.try_into().map_err(|_| invalid())?),
-        )
+        if fields.len() != if helper.version == 5 { 16 } else { 8 } {
+            return Err(invalid());
+        }
+        let mut stats = [0; 16];
+        stats[..fields.len()].copy_from_slice(&fields);
+        (body.as_bytes(), Some(stats))
     } else {
         (data, None)
     };
@@ -248,7 +276,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     #[test]
-    fn packaged_v3_and_v2_stream_and_v1_override() {
+    fn packaged_versions_retry_v4_and_respect_explicit_overrides() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -263,8 +291,27 @@ mod tests {
         assert!(pick(None).is_none());
         install("v4", "exit 1");
         let current = pick(None).unwrap();
-        assert!(current.v4 && current.stream);
+        assert!(current.version == 4 && current.stream);
         assert_eq!(current.limit, 128);
+        let old = path.with_file_name("tipseek-miniprot-batch-v4");
+        install(
+            "v4",
+            r#"cat >/dev/null
+printf '##tipseek-target A\n##gff-version 3\n##tipseek-batch-end\n'"#,
+        );
+        fs::rename(&path, &old).unwrap();
+        assert_eq!(pick(None).unwrap().version, 4);
+        install("v5", "cat >/dev/null; echo truncated");
+        let v5 = pick(None).unwrap();
+        assert_eq!(v5.version, 5);
+        assert_eq!(v5.limit, V3_LIMIT);
+        let attempt = |h: &Helper| run(h, root, &root.join("p.faa"), 50000, &[("A", "ACGT")]);
+        let recovered = attempt(&v5).unwrap();
+        assert_eq!(recovered[0].0.stdout(), b"##gff-version 3\n");
+        assert!(recovered[0].1.contains("tipseek-miniprot-batch-v4"));
+        assert!(attempt(&pick(Some(path.clone().into())).unwrap()).is_err());
+        fs::remove_file(old).unwrap();
+        assert!(attempt(&v5).is_err());
         install("v2", "exit 1");
         assert_eq!(pick(None).unwrap().limit, LEGACY_LIMIT);
         install(

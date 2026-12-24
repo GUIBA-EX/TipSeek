@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.8.3 — Faster Exon annotation with miniprot Batch V5
+
+- Batch V5 reuses sorted protein seeds within a family batch. Target seeds are reused only for the same candidate, strand and exact interval. Refinement joins matching seed groups and preserves the original occurrence cutoff, anchor ordering and scoring.
+- The Linux package includes both V5 and V4. Automatic discovery retries a failed V5 batch with V4 before falling back to individual miniprot calls. Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching. The family queue and worker budget are unchanged.
+- `TIPSEEK_EXON_PROFILE=1` reports anchor generation, chaining, refinement, dynamic programming and final ranking, plus cache hits and fallback counts. Source builds support optional LTO, local CPU tuning and GCC profile-guided optimization. The distributed build uses portable defaults.
+- In three interleaved comparisons on 7,006 HX50 families, median Exon time fell from 50.06 to 44.10 seconds. Raw alignments, GFF3, models, coordinates, CDS, proteins and both SCO modes matched v1.8.2 byte for byte. Runtime logs and metadata varied.
+
 ## v1.8.2 — Lower peak memory during MainFilter index construction
 
 - MainFilter V4 stores temporary k-mer and reference ID pairs in six bytes when the shard prefix leaves at most 48 bits. Wider pairs keep the 64-bit or 128-bit representation.

@@ -141,13 +141,13 @@ cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA
 
 要跨命令复用参考蛋白投影，请在 Exon 和 SCO 运行前将 `TIPSEEK_PROJECTION_CACHE` 设为同一可信、可写的目录。该目录应位于运行目录和输出目录之外。默认不写入磁盘缓存。详见[投影缓存与命中率](../../docs/exon_ZH.md#复用参考蛋白投影)。
 
-Linux 预编译包会自动启用 [miniprot Batch V4](../../docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。不兼容或批次失败时自动逐条调用。用 `unset TIPSEEK_MINIPROT_BATCH` 恢复自动发现。
+Linux 预编译包会自动启用 [miniprot Batch V5](../../docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。批处理失败时优先尝试包内可用的 V4 回退组件，仍失败则逐条调用。用 `unset TIPSEEK_MINIPROT_BATCH` 恢复自动发现。
 
 ## 3. 子命令与默认流程
 
 <a id="workflow-shortcuts"></a>
 
-### v1.8.2 工作流简写
+### v1.8.3 工作流简写
 
 在 `gene`、`exon`、`uce` 或 `sco` 命令中加上 `--workflow-profile`，可[查看耗时、内存、磁盘和缓存统计](output.md#performance)。
 
@@ -359,7 +359,7 @@ cli/tipseek stats \
 
 ## 7. 参数参考
 
-以下列出主要公开参数及当前默认值。v1.8.2 可用 `cli/tipseek --help-all` 查看完整参数索引。
+以下列出主要公开参数及当前默认值。v1.8.3 可用 `cli/tipseek --help-all` 查看完整参数索引。
 
 ### 7.1 通用输入与并行
 
