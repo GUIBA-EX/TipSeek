@@ -16,10 +16,10 @@ family_reference/
 
 默认流程使用标准核遗传密码表自动翻译这些核酸参考。若 bait 包含 intron、属于非编码序列、使用非标准遗传密码或不能解释为 coding sequence，应提供外部蛋白目录；文件必须以同名 family stem 加 `.faa` 命名。目录可以不完整：有 `.faa` 的 family 使用外部蛋白，其余 family 仍自动翻译。
 
-exon 模式是一条完整工作流；不要再添加 `filter`、`assemble` 等阶段子命令。
+`tipseek exon` 与 `tipseek --assembly-mode exon` 运行相同的完整流程。无需追加 `filter` 或 `assemble`。用 `tipseek exon --help-all` 查看高级参数和原名。
 
 ```bash
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv \
   -r family_reference \
   -o exon_output \
@@ -29,13 +29,13 @@ cli/tipseek --assembly-mode exon \
 可选的外部蛋白覆盖为：
 
 ```bash
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv -r family_reference \
-  --gene-protein-reference family_proteins \
+  --proteins family_proteins \
   -o exon_output -p 8
 ```
 
-默认注释后端要求 miniprot 0.18 或更高版本；也可指定 `--gene-exon-backend exonerate-rs`，从当前环境 PATH 调用 `exonerate-rs`，此时不需要 miniprot。TipSeek 先将恢复候选写入 `exon_output/gene/`，再将结构结果写入 `exon_output/exon/`。
+默认注释后端要求 miniprot 0.18 或更高版本；也可指定 `--backend exonerate-rs`，从当前环境 PATH 调用 `exonerate-rs`，此时不需要 miniprot。TipSeek 先将恢复候选写入 `exon_output/gene/`，再将结构结果写入 `exon_output/exon/`。
 
 从 v1.7.1 起，Exon 与 Gene 共用优化后的参考组装器，无需修改命令。可用[组装阶段计时](gene_ZH.md#可选的组装阶段计时)单独查看组装耗时。计时不包含后续的蛋白引导注释。
 
@@ -60,7 +60,7 @@ cli/tipseek export-annotation --run exon_output -o full_export
 
 ```bash
 export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"
-TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_EXON_PROFILE=1 cli/tipseek exon -f samples.tsv -r family_reference -o exon_output -p 16
 TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 ```
 
@@ -71,7 +71,7 @@ TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 ## 可选的注释与 SCO 分阶段计时
 
 ```bash
-TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_EXON_PROFILE=1 cli/tipseek exon -f samples.tsv -r family_reference -o exon_output -p 16
 TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 ```
 
@@ -268,7 +268,7 @@ resolve QC 以及 strict/multicopy 物种树推断见 [gene 工作流说明](gen
 增加 `--gene-exonerate-shadow` 可对每条候选及已尝试的补 N 派生序列运行独立的 protein2genome 比对。此选项仅在 exon 模式可用；未指定时不调用 Exonerate，也不产生对照文件。默认通过当前环境的 PATH 查找 `exonerate-rs`，无需指定路径；当前不随 TipSeek 打包。
 
 ```bash
-cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference \
+cli/tipseek exon -f samples.tsv -r family_reference \
   -o exon_output -p 8 \
   --gene-exonerate-shadow
 ```
@@ -290,11 +290,11 @@ cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference \
 
 ## 独立 Exonerate 后端
 
-在 exon 命令中添加 `--gene-exon-backend exonerate-rs`，即可让 Exonerate 独立负责候选注释、模型选择及补 N 重注释。程序直接从当前环境 PATH 调用 `exonerate-rs`，不接受或要求 Exonerate 路径；此模式不需要 miniprot。未指定后端时仍使用 miniprot。此选项不能与 `--gene-exonerate-shadow` 同时使用。
+在 exon 命令中添加 `--backend exonerate-rs`，即可让 Exonerate 独立负责候选注释、模型选择及补 N 重注释。程序直接从当前环境 PATH 调用 `exonerate-rs`，不接受或要求 Exonerate 路径；此模式不需要 miniprot。未指定后端时仍使用 miniprot。此选项不能与 `--gene-exonerate-shadow` 同时使用。
 
 ```bash
-cli/tipseek --assembly-mode exon -f reads.tsv -r references -o exon_output -p 8 \
-  --gene-exon-backend exonerate-rs
+cli/tipseek exon -f reads.tsv -r references -o exon_output -p 8 \
+  --backend exonerate-rs
 ```
 
 组件也可直接处理已有候选：
@@ -330,7 +330,7 @@ gene_workflow annotate --backend exonerate-rs --input gene_output/gene \
 
 ```bash
 cli/tipseek sco --run exon_output -o sco_standard -p auto
-cli/tipseek sco --run exon_output -o sco_sensitive --mode sensitive \
+cli/tipseek sco --run exon_output -o sco_sensitive --sensitive \
   --panel family_reference --library libraries.tsv -p auto
 ```
 

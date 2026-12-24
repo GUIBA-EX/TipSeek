@@ -74,14 +74,14 @@ Sample_C	/data/reads/Sample_C_R1.fq.gz	/data/reads/Sample_C_R2.fq.gz
 
 Absolute paths are recommended. Sample names must be unique. For `population`, optional `population` and `batch` fields may follow R2; leave the R2 field empty for single-end samples with metadata. Population analysis writes a manifest linking the original names to internal directory and VCF sample IDs.
 
-Use a dedicated directory per analysis. Native UCE `filter assemble` supports per-sample `--resume`. Keep the original command and table path. After interruption or appending rows, repeat the command with `--resume`. TipSeek checks software, options, references, original row numbers and sample names, canonical read paths, sizes and modification times, and registered outputs. Do not remove or reorder rows. If completed results fail verification, use a fresh directory. Other supported workflows still require a successful whole run. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree reject generic resume. Use `--population-start-at` for population analysis.
+Use a dedicated directory per analysis. Native `uce` extraction supports per-sample `--resume`. Keep the original command and table path. After interruption or appending rows, repeat the command with `--resume`. TipSeek checks software, options, references, original row numbers and sample names, canonical read paths, sizes and modification times, and registered outputs. Do not remove or reorder rows. If completed results fail verification, use a fresh directory. Other supported workflows still require a successful whole run. Standalone mito, profiling, population, te, RAD, gene-resolve and gene-tree reject generic resume. Use `--population-start-at` for population analysis.
 
 ```bash
-cli/tipseek filter assemble -f samples.tsv -r references -o output -p auto \
-  --assembly-mode uce --memory 6G --workflow-profile --uce-flank-stats
+cli/tipseek uce -f samples.tsv -r references -o output -p auto \
+  --memory 6G --workflow-profile --flank-stats
 ```
 
-`--memory` and `--uce-flank-stats` apply to native UCE `filter assemble` only. Supply an integer with M, MiB, G or GiB, minimum 256 MiB. Detection is automatic by default. The smaller of available and requested memory allows one job per GiB and one CPU unit per 512 MiB, with a minimum of one of each. Filter banks share at most half the budget, capped at 4096 MiB each. The scheduler rechecks availability between jobs. Indexes, assembly graphs and other allocations can push total RSS above the scheduling budget.
+`--memory` and `--flank-stats` (originally `--uce-flank-stats`) apply only to native `uce` extraction, equivalent to `filter assemble --assembly-mode uce`. Supply an integer with M, MiB, G or GiB, minimum 256 MiB. Detection is automatic by default. The smaller of available and requested memory allows one job per GiB and one CPU unit per 512 MiB, with a minimum of one of each. Filter banks share at most half the budget, capped at 4096 MiB each. The scheduler rechecks availability between jobs. Indexes, assembly graphs and other allocations can push total RSS above the scheduling budget.
 
 `cli/tipseek --version [--verbose]` · `cli/tipseek filter --help` · `cli/tipseek assemble --help`
 
@@ -101,7 +101,7 @@ references/
 
 ```bash
 cli/tipseek sco --run exon_out -o sco_standard -p auto
-cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+cli/tipseek sco --run exon_out -o sco_sensitive --sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
@@ -126,7 +126,7 @@ The panel is optional for Standard and required for Sensitive. Supply one nucleo
 Gene and Exon default to `--read-storage gm2`. To use [TSR](../../docs/filter_EN.md), add `--read-storage tsr` to the full run or to each separate filter, refilter and assembly step. Use a fresh directory when switching formats.
 
 ```bash
-cli/tipseek --assembly-mode exon --read-storage tsr -f samples.tsv -r family_references -o exon_out -p auto
+cli/tipseek exon --read-storage tsr -f samples.tsv -r family_references -o exon_out -p auto
 cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
 ```
 
@@ -135,7 +135,7 @@ Export is optional. Use the actual sample directory name. Headers use GM2-style 
 Full Exon runs can store normalized GFF3 and raw alignments in [TSA archives](../../docs/exon_EN.md). The default `--annotation-storage files` keeps individual files. SCO detects either layout. To export a family, replace geneA with its ID and choose a new destination outside the run.
 
 ```bash
-cli/tipseek --assembly-mode exon --annotation-storage tsa -f samples.tsv -r family_references -o exon_tsa -p auto
+cli/tipseek exon --annotation-storage tsa -f samples.tsv -r family_references -o exon_tsa -p auto
 cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA_export
 ```
 
@@ -145,6 +145,41 @@ The Linux package automatically enables [miniprot Batch V4](../../docs/exon_EN.m
 
 ## 3. Subcommands and default workflows
 
+<a id="workflow-shortcuts"></a>
+
+### Workflow shortcuts in v1.8.0
+
+Put the workflow name first. `tipseek --help` lists commands. `tipseek help exon` and `tipseek exon -h` show common options. Use `tipseek exon --help-all` for the module's advanced options or `tipseek --help-all` for the global index.
+
+```bash
+cli/tipseek --help
+cli/tipseek help exon
+cli/tipseek exon --help-all
+
+cli/tipseek gene -f samples.tsv -r refs -o genes -p auto
+cli/tipseek exon -f samples.tsv -r refs -o exons --proteins proteins -p 8
+cli/tipseek uce -f samples.tsv -r probes -o loci --flank-stats
+cli/tipseek profile -f samples.tsv -r markers.fasta -o support
+cli/tipseek its2 -f samples.tsv -r markers.fasta -o copies --copy-mode host
+cli/tipseek sco --run exons -o standard
+cli/tipseek sco --run exons -o sensitive --sensitive --panel refs --library pairs.tsv
+```
+
+| Shortcut | Equivalent invocation | What to expect |
+| --- | --- | --- |
+| `gene` | `--assembly-mode gene` | Same as omitting the mode. Produces family candidates. |
+| `exon` | `--assembly-mode exon` | Uses translated references unless matching protein files are supplied. |
+| `uce` | `filter assemble --assembly-mode uce` | Stops after extraction. Keep bare `--assembly-mode uce` to include `combine` and `tree`. |
+| `profile` | `profile` / `profiling` / `its2` | Marker support with Themisto. |
+| `its2 --copy-mode host` | `profiling --profile-copy-mode host` | Specify `host` or `symbiont` and provide distinct R1 and R2 files. |
+| `sco --sensitive` | `sco --mode sensitive` | Reuses an Exon run. Requires a reference panel, a paired library TSV and a fresh output directory. Standard remains the default. |
+
+Use each option once. For example, `exon --flank` expands to `--gene-flank` and `mito --flank` to `--mito-flank`. For Exon, `--proteins`, `--backend` and `--backbone-id` select the protein directory, annotation backend and SCO reference ID. The ID differs from the `sco --backbone` manifest. The `-p auto` budget and defaults for `--read-storage gm2` and `--annotation-storage files` are unchanged.
+
+For a custom stage chain, keep the original syntax below. Do not append stages or `--assembly-mode` to the new workflow names. To resume an existing run, keep the original argument order and add `--resume` where supported.
+
+### Stage commands and existing workflows
+
 Stage subcommands can be listed in execution order. Standalone workflows such as `mito`, `rad`, `population`, and `te` select their own fixed plans:
 
 | Subcommand | Function |
@@ -152,7 +187,7 @@ Stage subcommands can be listed in execution order. Standalone workflows such as
 | `sco` | Recover SCOs from an Exon cache into a separate directory |
 | `export-fastq` | Export selected paired or individual reads from a TSR sample as per-family FASTQ |
 | `filter` | Recruit reads using reference k-mers |
-| `profiling` | Reference-level marker support, with optional ITS2 multi-copy recovery |
+| `profile` / `profiling` / `its2` | Reference-level marker support, with optional ITS2 multi-copy recovery |
 | `refilter` | Refine per-locus read assignment and filtering |
 | `assemble` | Assemble target sequences with the wDBG assembler |
 | `gene-resolve` | Align candidates, infer gene trees, and select strict one-to-one clades |
@@ -192,10 +227,11 @@ UCE mode recovers UCE cores and read-supported flanks from genome-skimming or ta
 
 Optional `--uce-alignment-shadow` collects bounded internal alignment evidence without changing adaptive read selection. It is disabled by default.
 
+The following command also combines loci and builds a tree. For extraction alone, use `cli/tipseek uce -f samples.tsv -r references -o output -p 8`.
+
 ```bash
-cli/tipseek \
-  -f samples.tsv -r references -o output -p 8 \
-  --assembly-mode uce
+cli/tipseek --assembly-mode uce \
+  -f samples.tsv -r references -o output -p 8
 ```
 
 For assembly behavior, backend selection, rescue, cache semantics, and QC, see the [Assembler chapter](../../docs/assembler_EN.md). Use this manual for option definitions and the [output guide](output.md) for file fields.
@@ -205,22 +241,22 @@ For assembly behavior, backend selection, rescue, cache semantics, and QC, see t
 Profiling performs one recruitment followed by Themisto pseudoalignment and reference-level support reporting; it is assembly-free by default. It requires one `.fa` or `.fasta` marker library. `--profile-group-map` is optional and adds a group annotation column.
 
 ```bash
-cli/tipseek profiling \
+cli/tipseek profile \
   -f samples.tsv -r marker_reference.fasta \
   -o output -p 8
 ```
 
-The only profiling-specific options are `--profile-copy-mode host|symbiont`, `--profile-group-map TSV`, and `--profile-decoy FASTA`. Copy recovery requires distinct paired R1/R2 files and retains unresolved sequences. Use `--reference-cache-dir` to share indices and `-p` to set sample concurrency. Themisto must be on PATH. Former profiling threshold/k-mer, tool-path, dedicated cache and force-rebuild flags are rejected; defaults remain k=21, threshold=0.8, relevant fraction=0.5 and index memory=2 GB. See the chapter below for migration and interpretation.
+Use `--copy-mode host|symbiont`, `--group-map TSV` and `--decoy FASTA` with `profile` or `its2`. The original `profiling` command retains the `--profile-` prefix on these options. Copy recovery requires distinct paired R1/R2 files and retains unresolved sequences. Use `--reference-cache-dir` to share indices and `-p` to set sample concurrency. Themisto must be on PATH. Former profiling threshold/k-mer, tool-path, dedicated cache and force-rebuild flags are rejected; defaults remain k=21, threshold=0.8, relevant fraction=0.5 and index memory=2 GB. See the chapter below for migration and interpretation.
 
 Inputs, decoys, cache control, QC, and quantitative interpretation are in the [Profiling chapter](../../docs/profiling_EN.md).
 
 ### 4.3 Gene-family recovery and resolution
 
-The default invocation is the complete gene-candidate workflow: one bait FASTA defines one family and may contain multiple species. It retains candidate contigs and does not directly claim single-copy status. `--assembly-mode exon` adds protein-guided structural annotation; it is not a separate subcommand.
+The default invocation is the complete gene-candidate workflow: one bait FASTA defines one family and may contain multiple species. It retains candidate contigs and does not directly claim single-copy status. Both `--assembly-mode exon` and the v1.8.0 shortcut `exon` add protein-guided structural annotation.
 
 ```bash
 cli/tipseek -f samples.tsv -r family_reference -o gene_output -p 8
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv -r family_reference -o exon_output -p 8
 cli/tipseek gene-resolve --gene-input exon_output/exon -o gene_resolved -p 8
 ```
@@ -319,7 +355,7 @@ cli/tipseek stats \
 
 ## 7. Parameter reference
 
-The tables below list the main public options and current defaults. Run `cli/tipseek -h` for the complete help associated with the checked-out source.
+The tables below list the main public options and current defaults. In v1.8.0, run `cli/tipseek --help-all` for the complete option index.
 
 ### 7.1 General input and parallelism
 

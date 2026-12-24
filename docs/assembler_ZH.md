@@ -12,6 +12,8 @@ Assembler 将招募后的逐 locus reads 组装为 contig。应按生物学目�
 | `exon` | 需要 exon/intron 结构的基因家族 | 基因候选，以及经验证的 CDS、exon、intron 与 supercontig |
 | `uce` | genome skimming 或 target capture 中的 UCE | UCE core 及有 read 支持的 flank |
 
+使用 `cli/tipseek uce -f samples.tsv -r probes -o out` 提取 UCE 和侧翼，等价于 `filter assemble --assembly-mode uce`。如需同时合并位点并建树，使用不带阶段名的 `--assembly-mode uce`。
+
 三种模式都遵循证据优先原则，但并不是同一算法的不同预设。`gene` 与 `exon` 使用源自 GeneMiner2 的 candidate assembly 核心，且仅 `exon` 增加结构注释；默认 `uce` 使用专用的融合招募、UCE 图组装与可逆 rescue。
 
 ## Gene 组装

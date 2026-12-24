@@ -9,7 +9,7 @@ The default `gene` mode recovers candidate contigs for nuclear gene families def
 Each `.fa` or `.fasta` file in `family_reference/` defines one family and may contain several species.
 
 ```bash
-cli/tipseek \
+cli/tipseek gene \
   -f samples.tsv \
   -r family_reference \
   -o gene_output \

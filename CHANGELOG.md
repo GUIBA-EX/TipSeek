@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.8.0 — Workflow commands and layered help
+
+- Start a workflow with `gene`, `exon`, `uce`, `profile` or `its2`. The `uce` shortcut stops after extraction. The original `--assembly-mode uce` workflow still includes combining loci and building a tree.
+- Use `tipseek help COMMAND` for inputs and common options, or `tipseek COMMAND --help-all` for advanced options and their original names. Help works without installed analysis components.
+- `sco --sensitive` selects the existing Sensitive replay and still requires `--panel` and `--library`. `its2` requires an explicit host or symbiont choice.
+- ITS2 now finds the packaged `main_assembler-rust` executable and still honors `main_assembler` in custom component directories.
+- Existing stage chains, worker allocation, storage defaults and biological thresholds are unchanged.
+
 ## v1.7.15 — Lower memory use in Exon annotation
 
 - Batch V4 groups up to 128 accepted targets per family after protein screening. An inverted index identifies queries with shared seeds on sparse targets. Each target retains independent scoring, ranking and GFF3 numbering.

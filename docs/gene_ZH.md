@@ -9,7 +9,7 @@
 `family_reference/` 中每个 `.fa` 或 `.fasta` 文件定义一个 family，可包含多个物种。
 
 ```bash
-cli/tipseek \
+cli/tipseek gene \
   -f samples.tsv \
   -r family_reference \
   -o gene_output \

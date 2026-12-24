@@ -178,6 +178,11 @@ def check_inputs(root):
     for name in ("workflow_manifest.tsv", "workflow_outputs.tsv"):
         assert "sha256" not in (dest / name).read_text()
     assert hashlib.sha256(original).hexdigest() == EXPECTED
+    shortcut = root / "uce shortcut"
+    run("uce", "-f", table, "-r", refs, "-o", shortcut, "-p", "2")
+    for relative in ["1_Sample/results/test.fasta", "sample_summary.tsv",
+                     "1_Sample/uce_assembly_summary.csv"]:
+        assert (shortcut / relative).read_bytes() == (dest / relative).read_bytes(), relative
     run(*args, "--resume")
     directory = os.open(dest, os.O_RDONLY)
     try:
@@ -293,6 +298,10 @@ def check_sco(root):
         def files(folder):
             return {p.relative_to(folder):p.read_bytes() for p in folder.rglob("*") if p.is_file()}
         assert files(out) == files(legacy)
+        if mode == "sensitive":
+            shorthand = root / "sensitive shortcut"
+            run(*base, "-o", shorthand, "--sensitive", "--panel", refs, "--library", table)
+            assert files(shorthand) == files(out)
         assert (out / "manifest/sco_mode.tsv").read_text().splitlines()[1].split("\t")[0] == mode
         assert (out / "manifest/library_scan.tsv").exists() == (mode == "sensitive")
         assert (out / "sco/f.fasta").is_file()
@@ -307,8 +316,21 @@ def main():
     for entry in metadata["files"]:
         digest = hashlib.sha256((cli / entry["fileName"]).read_bytes()).hexdigest()
         assert digest == entry["checksums"][0]["checksumValue"]
-    for command in ["filter", "assemble", "mito", "profiling", "population"]:
-        assert command in run(command, "--help")
+    assert run("--help") == run("help") == run()
+    assert "--gene-max-intron" not in run("--help")
+    for command in ["filter", "refilter", "assemble", "gene", "exon", "uce", "mito",
+                    "profile", "profiling", "its2", "population", "sco", "te", "rad",
+                    "rad-probe", "rad-validate", "gene-resolve", "gene-tree", "stats",
+                    "consensus", "trim", "combine", "tree", "export-fastq", "export-annotation"]:
+        brief = run(command, "--help")
+        assert command in brief and brief == run("help", command)
+        assert command in run(command, "--help-all")
+    assert "--gene-max-intron" not in run("exon", "--help")
+    advanced = run("exon", "--help-all")
+    assert "--gene-max-intron" in advanced and "--uce-rescue-rounds" not in advanced
+    assert "--uce-rescue-rounds" in run("uce", "--help-all")
+    assert "--copy-mode" in run("its2", fail=True)
+    assert "duplicate" in run("sco", "--mode", "standard", "--sensitive", fail=True)
     with tempfile.TemporaryDirectory() as directory:
         check_inputs(Path(directory))
         check_sco(Path(directory) / 'sco')

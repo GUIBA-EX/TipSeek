@@ -16,10 +16,10 @@ family_reference/
 
 These nucleotide references are translated automatically with the standard nuclear genetic code. If a bait contains introns, is non-coding, uses a non-standard genetic code, or cannot be interpreted as coding sequence, supply an external protein directory instead. Each override must use the matching family stem and `.faa` extension. The directory may be incomplete: families with `.faa` files use them, while the remaining families still use automatic translation.
 
-Run exon mode as a complete workflow; do not add stage subcommands such as `filter` or `assemble`.
+`tipseek exon` and `tipseek --assembly-mode exon` run the same complete workflow. Omit stage names such as `filter` and `assemble`. See `tipseek exon --help-all` for advanced options and their original names.
 
 ```bash
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv \
   -r family_reference \
   -o exon_output \
@@ -29,13 +29,13 @@ cli/tipseek --assembly-mode exon \
 To override selected families with external proteins:
 
 ```bash
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv -r family_reference \
-  --gene-protein-reference family_proteins \
+  --proteins family_proteins \
   -o exon_output -p 8
 ```
 
-The default backend requires miniprot 0.18 or later. Alternatively, select `--gene-exon-backend exonerate-rs` to use `exonerate-rs` from PATH without miniprot. TipSeek first writes recovered candidates to `exon_output/gene/`, then writes structural results to `exon_output/exon/`.
+The default backend requires miniprot 0.18 or later. Alternatively, select `--backend exonerate-rs` to use `exonerate-rs` from PATH without miniprot. TipSeek first writes recovered candidates to `exon_output/gene/`, then writes structural results to `exon_output/exon/`.
 
 Exon and Gene use the same optimized reference assembler introduced in v1.7.1. Existing commands work unchanged. The optional [assembly timings](gene_EN.md#optional-assembly-timings) exclude the subsequent protein-guided annotation step.
 
@@ -60,7 +60,7 @@ SCO automatically shares reference coordinates across samples in a family when t
 
 ```bash
 export TIPSEEK_PROJECTION_CACHE="$PWD/projection_cache"
-TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_EXON_PROFILE=1 cli/tipseek exon -f samples.tsv -r family_reference -o exon_output -p 16
 TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 ```
 
@@ -71,7 +71,7 @@ With timing enabled, the additional `EXON_PROJECTION_CACHE` or `SCO_PROJECTION_C
 ## Optional annotation and SCO timings
 
 ```bash
-TIPSEEK_EXON_PROFILE=1 cli/tipseek --assembly-mode exon -f samples.tsv -r family_reference -o exon_output -p 16
+TIPSEEK_EXON_PROFILE=1 cli/tipseek exon -f samples.tsv -r family_reference -o exon_output -p 16
 TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 ```
 
@@ -263,17 +263,17 @@ The comparison runs `protein2genome --exhaustive no --subopt no --score 1 --revc
 
 `manifest/exonerate_shadow.tsv` records raw miniprot model counts, Exonerate hit counts, matching counts, scores, protein/genomic intervals, CDS intervals and frameshift operation counts. Intervals are zero-based, half-open and genomically ascending, including reverse-strand hits. `stage` distinguishes `candidate` and `padded_join`. `raw_exonerate_shadow/` retains version output, arguments, input snapshots, stdout/stderr, status and elapsed time after temporary workflow files are removed.
 
-`reported_hits_match` means every reported Exonerate hit has a miniprot raw model with the same protein interval, strand, genomic span and CDS intervals. It does not establish equivalent candidate sets, CDS phases, identity, structural QC or accepted models: this Exonerate mode reports only best paths, while miniprot can report multiple models. Frameshift operation counts are not assumed to have miniprot's semantics. Coordinate differences need investigation and do not identify a winner. The stage-2 adapter also writes `normalized_models.tsv` in each comparison directory, applying the shared structural QC to reconstructed CDS phases and translated proteins. Identity explicitly counts matching aligned M/S amino-acid pairs, excluding gaps; substitution-matrix positives are unavailable (`.`). These diagnostic models do not enter selection. For independent annotation rather than diagnostic comparison, use `--gene-exon-backend exonerate-rs` as described below.
+`reported_hits_match` means every reported Exonerate hit has a miniprot raw model with the same protein interval, strand, genomic span and CDS intervals. It does not establish equivalent candidate sets, CDS phases, identity, structural QC or accepted models: this Exonerate mode reports only best paths, while miniprot can report multiple models. Frameshift operation counts are not assumed to have miniprot's semantics. Coordinate differences need investigation and do not identify a winner. The stage-2 adapter also writes `normalized_models.tsv` in each comparison directory, applying the shared structural QC to reconstructed CDS phases and translated proteins. Identity explicitly counts matching aligned M/S amino-acid pairs, excluding gaps; substitution-matrix positives are unavailable (`.`). These diagnostic models do not enter selection. For independent annotation rather than diagnostic comparison, use `--backend exonerate-rs` as described below.
 
 Complete status now requires both reference-protein ends to be covered. Even a small terminal omission produces `terminal_partial` and `query_start_truncated` or `query_end_truncated`. A reconstructed non-M start aligned to the origin of an M-starting reference is marked `reference_start_mismatch`; such partial models cannot validate a complete padded join. Complete is a structural/reference-coverage category, not proof of biological correctness, and miniprot is not treated as ground truth.
 
 ## Independent Exonerate backend
 
-Add `--gene-exon-backend exonerate-rs` to an exon command to use Exonerate for candidate annotation, model selection and padded-join reannotation. The executable is resolved as `exonerate-rs` through the current PATH, without an executable-path argument or a miniprot dependency. Miniprot remains the default. This option cannot be combined with `--gene-exonerate-shadow`.
+Add `--backend exonerate-rs` to an exon command to use Exonerate for candidate annotation, model selection and padded-join reannotation. The executable is resolved as `exonerate-rs` through the current PATH, without an executable-path argument or a miniprot dependency. Miniprot remains the default. This option cannot be combined with `--gene-exonerate-shadow`.
 
 ```bash
-cli/tipseek --assembly-mode exon -f reads.tsv -r references -o exon_output -p 8 \
-  --gene-exon-backend exonerate-rs
+cli/tipseek exon -f reads.tsv -r references -o exon_output -p 8 \
+  --backend exonerate-rs
 ```
 
 For existing candidates, the component accepts `gene_workflow annotate --backend exonerate-rs --input gene_output/gene --nucleotide-reference references --out exon_output/exon`.
@@ -302,7 +302,7 @@ Use `--gene-sco-reference reference_id` (component: `--sco-reference reference_i
 
 ```bash
 cli/tipseek sco --run exon_output -o sco_standard -p auto
-cli/tipseek sco --run exon_output -o sco_sensitive --mode sensitive \
+cli/tipseek sco --run exon_output -o sco_sensitive --sensitive \
   --panel family_reference --library libraries.tsv -p auto
 ```
 

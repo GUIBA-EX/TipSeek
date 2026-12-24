@@ -30,14 +30,14 @@ reference ID 是 FASTA 标题第一个空白前字段。若提供 map，它必�
 ## 运行与 cache
 
 ```bash
-cli/tipseek profiling \
+cli/tipseek profile \
   -f samples.tsv -r marker_reference.fasta \
   -o output -p 8
 ```
 
 只有需要给参考序列附加类别时，才加 `--profile-group-map marker_groups.tsv`。Themisto index 使用内容寻址 cache。用通用参数 `--reference-cache-dir` 在多次运行间共享；需要重建时使用新的缓存目录。直接调用 `marker_profile` 时，若改了参考、group map 或 decoy，应换用新 cache 或加 `--force-rebuild`。
 
-profiling 专用参数只保留 `--profile-copy-mode`、`--profile-group-map` 和 `--profile-decoy`。招募、组装及索引统一使用 k=21，伪比对阈值 0.8、有效 k-mer 比例 0.5、索引内存 2 GB，均沿用已验证的默认值。索引内存是每个并发构建任务的设置，并非进程内存硬上限；用 `-p` 控制并发样本数。旧版的 profiling 调参、程序路径和缓存参数会明确报错，请移除并按需改用 `PATH`、`--reference-cache-dir`；不再读取 `GM2_THEMISTO`。实验性非默认伪比对可直接调用 `marker_profile`，其结果不等同于这里验证过的集成默认流程。
+用 `profile` 和 `its2` 时，`--copy-mode`、`--group-map`、`--decoy` 分别是 `--profile-copy-mode`、`--profile-group-map`、`--profile-decoy` 的简写。旧入口 `profiling` 仍使用原参数。招募、组装及索引统一使用 k=21，伪比对阈值 0.8、有效 k-mer 比例 0.5、索引内存 2 GB，均沿用已验证的默认值。索引内存是每个并发构建任务的设置，并非进程内存硬上限；用 `-p` 控制并发样本数。旧版的 profiling 调参、程序路径和缓存参数会明确报错，请移除并按需改用 `PATH`、`--reference-cache-dir`；不再读取 `GM2_THEMISTO`。实验性非默认伪比对可直接调用 `marker_profile`，其结果不等同于这里验证过的集成默认流程。
 
 参数精简前后使用同一批三个 WGS 样本、两种模式进行对照，见[验证方法与结果](development/profiling-parameter-validation.md)。共享缓存键不依赖输出目录，参考输入变化时会生成新索引。
 
@@ -65,6 +65,12 @@ profiling 专用参数只保留 `--profile-copy-mode`、`--profile-group-map` �
 参见[Filter](filter_ZH.md)、[输出说明](../manual/ZH_CN/output.md)和[命令行指南](../manual/ZH_CN/command_line.md)。
 
 ## ITS2 多拷贝恢复
+
+请用 `--copy-mode` 明确指定 `host` 或 `symbiont`，并提供独立的 R1 和 R2 文件。以下示例等价于 `profiling --profile-copy-mode host` 加上相同的输入、输出和并发参数。
+
+```bash
+cli/tipseek its2 --copy-mode host -f samples.tsv -r marker_reference.fasta -o its2_out -p 8
+```
 
 `--profile-copy-mode host|symbiont` 在现有 profiling 流程中增加 ITS2 图组装。两种模式共用证据检查：通过 `-r` 指定目标参考，通过 `--profile-decoy` 提供竞争或非目标参考。模式记录预期的生物学解释，本身不证明序列来源。不指定此参数时，继续使用不组装的 profiling。
 

@@ -3,9 +3,10 @@ use super::{components, resolve_worker_budget, run};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const HELP: &str = "Usage: tipseek sco --run DIR -o NEW_DIR [--mode standard|sensitive] [-p INT|auto]
+pub(super) const HELP: &str = "Usage: tipseek sco --run DIR -o NEW_DIR [--mode standard|sensitive] [-p INT|auto]
 
 Standard (default) reads TSR, GM2 or paired FASTQ from DIR/<sample>/filtered_pe.
+Use --sensitive as a shortcut for --mode sensitive. Do not specify both.
 Sensitive also checks other protein references and scans each full paired library.
   --panel DIR     Nucleotide family FASTAs (required for Sensitive, optional for Standard)
   --library TSV   Sensitive only. Header: sample<TAB>read1<TAB>read2
@@ -26,6 +27,12 @@ fn arguments(args: &[String]) -> Result<Vec<String>, String> {
         let (key, inline) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        if arg == "--sensitive" {
+            if options.insert("--mode", "sensitive").is_some() {
+                return Err("duplicate SCO mode. Use --sensitive or --mode, once".into());
+            }
+            continue;
+        }
         let key = match key {
             "--out" | "-o" => "-o",
             "--threads" | "-p" => "-p",
@@ -99,10 +106,6 @@ fn arguments(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 pub(super) fn execute(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
-        println!("{HELP}");
-        return Ok(());
-    }
     let forwarded = arguments(args)?;
     run(&components()?, "gene_workflow", &forwarded)
 }
@@ -160,6 +163,25 @@ mod tests {
             assert!(a.windows(2).any(|v| v == pair));
         }
     }
+    #[test]
+    fn sensitive_shortcut_keeps_the_replay_contract() {
+        let extra = ["--panel", "refs", "--library", "pairs.tsv"];
+        let expand = |mode: &[&str]| presets(&[mode, &extra].concat());
+        assert_eq!(
+            expand(&["--sensitive"]).unwrap(),
+            expand(&["--mode", "sensitive"]).unwrap()
+        );
+        for bad in [
+            &["--sensitive", "--mode=standard"][..],
+            &["--mode=sensitive", "--sensitive"],
+            &["--sensitive", "--sensitive"],
+            &["--sensitive=false"],
+        ] {
+            assert!(expand(bad).is_err());
+        }
+        assert!(presets(&["--sensitive"]).is_err());
+    }
+
     #[test]
     fn invalid_options_never_silently_downgrade() {
         for a in [

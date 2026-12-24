@@ -12,6 +12,8 @@ See the [integrated schematic](assets/tipseek-vs-geneminer2-innovations.png) for
 | `exon` | Gene families requiring exon/intron structure | Gene candidates plus validated CDS, exons, introns, and supercontigs |
 | `uce` | UCEs from genome-skimming or target-capture data | UCE cores plus read-supported flanks |
 
+Use `cli/tipseek uce -f samples.tsv -r probes -o out` to extract UCEs and flanks. This runs `filter assemble --assembly-mode uce`. To also combine loci and build a tree, use `--assembly-mode uce` without stage names.
+
 The three modes share an evidence-first principle, but they are not presets of one algorithm. `gene` and `exon` use the GeneMiner2-derived candidate-assembly core, with structural annotation added only in `exon`; default `uce` uses dedicated fused recruitment, UCE graph assembly, and reversible rescue.
 
 ## Gene assembly

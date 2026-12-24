@@ -4,6 +4,7 @@
 
 mod checkpoint;
 mod integrity;
+mod interface;
 mod profile_spans;
 mod rescue_qc;
 mod resources;
@@ -4822,6 +4823,16 @@ fn validate_profile_pairs(samples: &[Sample]) -> Result<(), String> {
     Ok(())
 }
 
+// xtask installs the assembler as main_assembler-rust. Preserve custom
+// component directories that provide the historic ITS2 executable.
+fn its2_assembler(bins: &Path) -> &'static str {
+    if bins.join("main_assembler").is_file() {
+        "main_assembler"
+    } else {
+        "main_assembler-rust"
+    }
+}
+
 fn execute_profiling(opt: &Options, bins: &Path, samples: &[Sample]) -> Result<(), String> {
     if opt.commands != ["profiling"] {
         return Err(
@@ -5013,7 +5024,7 @@ fn execute_profiling(opt: &Options, bins: &Path, samples: &[Sample]) -> Result<(
                 if let Some(mode) = &copy_mode {
                     run(
                         &bins,
-                        "main_assembler",
+                        its2_assembler(&bins),
                         &[
                             "-r".into(),
                             reference_dir.display().to_string(),
@@ -7490,67 +7501,8 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
     Ok(())
 }
 
-fn print_help() {
-    let (workers, source) = auto_worker_budget();
-    println!(
-        "TipSeek CLI\n\nNative Rust command dispatcher; no Python runtime is required.\n\n\
-Usage: tipseek [COMMAND ...] -f SAMPLES -r REFERENCES -o OUTPUT [-p INT|auto]\nSCO: tipseek sco --run DIR -o NEW_DIR [--mode standard|sensitive] (see tipseek sco --help)\nMito: tipseek mito -f SAMPLES -r REFERENCE.gb -o OUTPUT (automatic defaults)\n\n\
-Profiling:\n  --profile-copy-mode host|symbiont enables ITS2 recovery alongside profiling.\n  --profile-group-map TSV adds reference group annotations.\n  --profile-decoy FASTA supplies competing/non-target references.\n  --reference-cache-dir DIR shares the index cache across runs.\n  Uses themisto from PATH; k=21, threshold=0.8, relevant fraction=0.5.\n\n\
-Assembly modes:\n  \
---assembly-mode gene|exon|uce\n               \
-Default: gene. Gene mode recovers and summarizes family candidates. Exon mode\n               \
-derives proteins from nucleotide family references by default, then adds\n               \
-protein-guided structural annotation. --gene-protein-reference optionally\n               \
-overrides matching families with .faa files. UCE mode uses its independent workflow.\n\n\
---read-storage gm2|tsr  Paired Gene and Exon storage (default gm2). TSR uses reads.keep after refilter.\n  --annotation-storage files|tsa  Exon alignment and GFF3 storage (default files).\n  export-annotation --run DIR -o NEW_DIR [--sample NAME] [--family ID] [--type all|gff3|raw]\n  export-fastq --sample DIR -o DIR  Export selected TSR reads to a new directory.\n\n\
-Parallelism:\n  \
--p INT|auto  Shared CPU budget. The default is auto, which counts physical\n               \
-cores allowed by affinity/cpuset and caps them by cgroup or scheduler limits.\n               \
-Use an integer to override automatic detection.\n  \
---memory 6G  UCE filter assemble scheduling budget (MiB/GiB, not a hard RSS limit).\n  \
---resume  Verify completed samples and retry pending UCE filter assemble jobs.\n  \
---uce-flank-stats  Report reference-oriented flanks for UCE filter assemble.\n  \
---workflow-profile  Record stage times and UCE resource usage.\n\n\
-UCE recruitment:\n  \
---uce-recruit-mode fast|auto\n               \
-Use the default automatic two-pass recruitment, or select fast to keep only\n               \
-the initial pass. UCE defaults to k=23, step=4, and auto; gene/exon assembly\n               \
-keeps k=31, step=4, and fast unless the user explicitly overrides them.\n  \
---uce-fallback-kmer-size INT  Sensitive-pass recruitment k (default: 21).\n  \
---uce-fallback-step INT       Sensitive-pass read-scan step (default: 1).\n  \
---uce-fallback-verify-kmer-size INT\n               \
-Independent exact-match verification k (default: 19). Auto mode checks\n               \
-ambiguity against the complete probe panel and retains unique-locus reads.\n  \
---uce-fallback-min-alignment-overlap INT\n               \
-Minimum local alignment overlap for a fallback read pair (default: 45 bp).\n  \
---uce-fallback-min-alignment-identity FLOAT\n               \
-Minimum local alignment identity for a fallback read pair (default: 0.80).\n               \
-Fallback-only assembled contigs must be at least 200 bp, align to the target\n               \
-probe at >=80% coverage and >=80% identity, have no near-tied panel locus,\n               \
-and pass the provisional-core inverted-repeat guard before rescue. Internal\n               \
-read-chain gaps >=40 bp are reported for review rather than rejected alone.\n\n\
-UCE rescue:\n  \
---uce-rescue-reads  Explicitly enable rescue after the initial UCE assembly\n               \
-               (already enabled by default in UCE mode). In auto mode, only\n               \
-               anchored provisional cores seed rescue.\n  \
---no-uce-rescue-reads  Disable the default UCE rescue stage.\n  \
---uce-rescue-rounds 1|2  Number of rescue rounds (default: 1).\n  \
---uce-rescue-reverse-reuse-reference-scale FLOAT\n               \
-Scale only the reference bonus when a reverse-complement node is already\n               \
-present in either rescue assembly arm (default: 1.0; range: 0-1; 1 disables).\n  \
---uce-rescue-inverted-repeat-min-bp INT\n               \
-Reject a provisional fallback core or roll back a rescue round when it contains\n               \
-or newly introduces an exact long inverted repeat (default: 150 bp; 0 disables).\n\n\
-Detected auto budget: {workers} ({source})"
-    );
-}
-
 fn export_fastq(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "Usage: tipseek export-fastq --sample SAMPLE_DIR -o OUTPUT_DIR";
-    if args.iter().any(|x| x == "--help" || x == "-h") {
-        println!("{USAGE}");
-        return Ok(());
-    }
+    use interface::FASTQ_USAGE as USAGE;
     let mut sample = None;
     let mut out = None;
     for pair in args.chunks(2) {
@@ -7577,27 +7529,7 @@ fn export_fastq(args: &[String]) -> Result<(), String> {
     )
 }
 
-fn main() -> ExitCode {
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    if matches!(
-        args.first().map(String::as_str),
-        Some("sco" | "export-fastq" | "export-annotation")
-    ) {
-        let result = if args[0] == "sco" {
-            sco::execute(&args[1..])
-        } else if args[0] == "export-annotation" {
-            components().and_then(|dir| run(&dir, "gene_workflow", &args))
-        } else {
-            export_fastq(&args[1..])
-        };
-        return match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("Error: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
+fn dispatch(args: Vec<String>) -> Result<(), String> {
     if args == ["--version"] || args == ["--version", "--verbose"] {
         println!("TipSeek {}", env!("CARGO_PKG_VERSION"));
         if args.len() == 2 {
@@ -7609,22 +7541,21 @@ fn main() -> ExitCode {
                 env!("TIPSEEK_PROFILE")
             );
         }
-        return ExitCode::SUCCESS;
+        return Ok(());
     }
-    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        println!("TipSeek {} | --version [--verbose] | --workflow-profile | --resume (verify/retry UCE samples) | --memory 6G | --uce-flank-stats | --cleanup-intermediates --cleanup-dry-run",env!("CARGO_PKG_VERSION"));
-        match args.first().map(String::as_str) {
-            Some("filter")=>println!("filter: -kf INT -s INT --assembly-mode gene|exon|uce. --read-storage gm2|tsr for paired Gene and Exon workflows. UCE requires independent R1 and R2 files. Native UCE filter assemble supports --resume, --memory 6G, --workflow-profile and --uce-flank-stats."),
-            Some("assemble")=>println!("assemble: -ka INT --assembly-mode gene|exon|uce --uce-rescue-rounds 1|2"),
-            Some("population")=>println!("population: --engine pseudoref|panref|panrefv2 --population-start-at STAGE"),
-            Some("mito")=>println!("mito: -r REFERENCE.gb -f SAMPLES -o OUTPUT --max-reads INT"),
-            Some("profiling")=>println!("profiling: requires themisto in PATH. Copy recovery requires distinct paired files."),
-            _=>()
-        }
-        print_help();
-        return ExitCode::SUCCESS;
+    if interface::show_help(&args)? {
+        return Ok(());
     }
-    match parse(&args).and_then(execute_with_status) {
+    match args[0].as_str() {
+        "sco" => sco::execute(&args[1..]),
+        "export-annotation" => run(&components()?, "gene_workflow", &args),
+        "export-fastq" => export_fastq(&args[1..]),
+        _ => parse(&interface::normalize(args)?).and_then(execute_with_status),
+    }
+}
+
+fn main() -> ExitCode {
+    match dispatch(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error}");
@@ -7636,6 +7567,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its2_accepts_packaged_and_custom_assembler_names() {
+        let dir = env::temp_dir().join(format!("tipseek_its2_bin_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("main_assembler-rust"), "").unwrap();
+        assert_eq!(its2_assembler(&dir), "main_assembler-rust");
+        fs::write(dir.join("main_assembler"), "").unwrap();
+        assert_eq!(its2_assembler(&dir), "main_assembler");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn profiling_keeps_only_biological_inputs() {

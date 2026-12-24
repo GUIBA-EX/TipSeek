@@ -30,14 +30,14 @@ The reference ID is the first whitespace-delimited FASTA-header field. A supplie
 ## Run and cache
 
 ```bash
-cli/tipseek profiling \
+cli/tipseek profile \
   -f samples.tsv -r marker_reference.fasta \
   -o output -p 8
 ```
 
 Add `--profile-group-map marker_groups.tsv` only when the `group` annotation column is useful. Themisto indices use a content-addressed cache. Use the common `--reference-cache-dir` option to share it. To rebuild, use a fresh cache directory. When calling `marker_profile` directly, use a separate cache or `--force-rebuild` after changing the reference, group map, or decoy.
 
-The only profiling-specific options are `--profile-copy-mode`, `--profile-group-map`, and `--profile-decoy`. Recruitment/assembly/index k=21, pseudoalignment threshold=0.8, relevant k-mer fraction=0.5, and index memory=2 GB retain the validated defaults. Index memory is per concurrent build, not a process memory cap. Use `-p` to control concurrent samples. Former profiling tuning, tool-path and cache flags are rejected; remove them and use `PATH` and `--reference-cache-dir` where needed. `GM2_THEMISTO` is no longer read. For experimental non-default pseudoalignment, invoke `marker_profile` directly; its outputs are not equivalent to the validated integrated defaults.
+With `profile` and `its2`, `--copy-mode`, `--group-map` and `--decoy` are short forms of `--profile-copy-mode`, `--profile-group-map` and `--profile-decoy`. Use the original forms with `profiling`. Recruitment/assembly/index k=21, pseudoalignment threshold=0.8, relevant k-mer fraction=0.5, and index memory=2 GB retain the validated defaults. Index memory is per concurrent build, not a process memory cap. Use `-p` to control concurrent samples. Former profiling tuning, tool-path and cache flags are rejected; remove them and use `PATH` and `--reference-cache-dir` where needed. `GM2_THEMISTO` is no longer read. For experimental non-default pseudoalignment, invoke `marker_profile` directly; its outputs are not equivalent to the validated integrated defaults.
 
 Parameter simplification is checked against the prior defaults on the same three WGS samples in both modes; see the [comparison protocol and results](development/profiling-parameter-validation.md). Shared cache keys are independent of the output directory and change when reference inputs change.
 
@@ -65,6 +65,12 @@ Check pseudoaligned queries, each reference’s fractional and singleton support
 See [Filter](filter_EN.md), the [output guide](../manual/EN_US/output.md), and the [command-line guide](../manual/EN_US/command_line.md).
 
 ## ITS2 multi-copy recovery
+
+Choose `host` or `symbiont` explicitly and provide distinct R1 and R2 files. This example runs `profiling --profile-copy-mode host` with the same inputs, output directory and CPU budget.
+
+```bash
+cli/tipseek its2 --copy-mode host -f samples.tsv -r marker_reference.fasta -o its2_out -p 8
+```
 
 `--profile-copy-mode host|symbiont` adds ITS2 graph assembly to the same profiling workflow. Both modes use the same evidence checks; choose the target reference with `-r`, and provide competing/non-target sequences with `--profile-decoy`. The mode records the intended biological interpretation and does not infer a sequence's origin by itself. Omitting the option retains assembly-free profiling.
 

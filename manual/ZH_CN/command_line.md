@@ -74,14 +74,14 @@ Sample_C	/data/reads/Sample_C_R1.fq.gz	/data/reads/Sample_C_R2.fq.gz
 
 建议使用绝对路径。样本名应保持唯一；`population` 可在 R2 后追加可选的 `population` 与 `batch` 列，单端样本若填写元数据则应保留空 R2 列；population 会另行生成内部样本名和 VCF 样本名的对应表。
 
-为每项分析使用独立目录。原生 UCE 的 `filter assemble` 支持样本级 `--resume`。保持原命令和样本表路径不变，在末尾追加样本行，或在中断后重新执行原命令并加上 `--resume`。程序核对软件、参数、参考、原样本的行号和名称、reads 规范路径、大小、修改时间及已登记结果。不得删行或重排。已完成样本的结果损坏时拒绝复用，请另建目录运行。其他支持通用复用的流程仍要求整次成功。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请用 `--population-start-at`。
+为每项分析使用独立目录。原生 `uce` 提取流程支持样本级 `--resume`。保持原命令和样本表路径不变，在末尾追加样本行，或在中断后重新执行原命令并加上 `--resume`。程序核对软件、参数、参考、原样本的行号和名称、reads 规范路径、大小、修改时间及已登记结果。不得删行或重排。已完成样本的结果损坏时拒绝复用，请另建目录运行。其他支持通用复用的流程仍要求整次成功。独立命令 mito、profiling、population、te、RAD、gene-resolve 和 gene-tree 不支持通用复用。群体分析请用 `--population-start-at`。
 
 ```bash
-cli/tipseek filter assemble -f samples.tsv -r references -o output -p auto \
-  --assembly-mode uce --memory 6G --workflow-profile --uce-flank-stats
+cli/tipseek uce -f samples.tsv -r references -o output -p auto \
+  --memory 6G --workflow-profile --flank-stats
 ```
 
-`--memory` 和 `--uce-flank-stats` 限原生 UCE `filter assemble`。内存预算接受整数 M、MiB、G 或 GiB，最低 256 MiB，默认自动检测。程序按可用内存和用户预算中较小者安排任务，每 GiB 允许一个并发任务，每 512 MiB 一个 CPU 单位，至少保留一个任务和一个 CPU 单位。过滤缓冲区合计最多使用预算的一半，单个上限 4096 MiB。调度器在任务完成时重新检查可用内存。索引、组装图和其他开销可能使总 RSS 超过预算。
+`--memory` 和 `--flank-stats`（原名 `--uce-flank-stats`）仅适用于原生 `uce` 提取流程，即 `filter assemble --assembly-mode uce`。内存预算接受整数 M、MiB、G 或 GiB，最低 256 MiB，默认自动检测。程序按可用内存和用户预算中较小者安排任务，每 GiB 允许一个并发任务，每 512 MiB 一个 CPU 单位，至少保留一个任务和一个 CPU 单位。过滤缓冲区合计最多使用预算的一半，单个上限 4096 MiB。调度器在任务完成时重新检查可用内存。索引、组装图和其他开销可能使总 RSS 超过预算。
 
 `cli/tipseek --version [--verbose]` · `cli/tipseek filter --help` · `cli/tipseek assemble --help`
 
@@ -101,7 +101,7 @@ references/
 
 ```bash
 cli/tipseek sco --run exon_out -o sco_standard -p auto
-cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+cli/tipseek sco --run exon_out -o sco_sensitive --sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
@@ -126,7 +126,7 @@ Standard 可选用 `--panel`，Sensitive 必须提供。面板每个家族一个
 Gene 和 Exon 默认使用 `--read-storage gm2`。启用 [TSR](../../docs/filter_ZH.md) 时，在完整命令中加入 `--read-storage tsr`。若分步运行，请在初筛、复筛和组装时都传入该选项。切换格式时请使用新的输出目录。
 
 ```bash
-cli/tipseek --assembly-mode exon --read-storage tsr -f samples.tsv -r family_references -o exon_out -p auto
+cli/tipseek exon --read-storage tsr -f samples.tsv -r family_references -o exon_out -p auto
 cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
 ```
 
@@ -135,7 +135,7 @@ cli/tipseek export-fastq --sample exon_out/1_S1 -o exported_S1
 完整 Exon 工作流可选用 [TSA](../../docs/exon_ZH.md) 压缩标准 GFF3 和原始比对。默认 `--annotation-storage files` 保留独立文件。SCO 自动识别两种格式。导出时用实际家族名替换 geneA，并指定运行目录外的新目录。
 
 ```bash
-cli/tipseek --assembly-mode exon --annotation-storage tsa -f samples.tsv -r family_references -o exon_tsa -p auto
+cli/tipseek exon --annotation-storage tsa -f samples.tsv -r family_references -o exon_tsa -p auto
 cli/tipseek export-annotation --run exon_tsa --family geneA --type gff3 -o geneA_export
 ```
 
@@ -145,6 +145,41 @@ Linux 预编译包会自动启用 [miniprot Batch V4](../../docs/exon_ZH.md#可�
 
 ## 3. 子命令与默认流程
 
+<a id="workflow-shortcuts"></a>
+
+### v1.8.0 工作流简写
+
+工作流名称放在第一个参数的位置。`tipseek --help` 列出所有入口。`tipseek help exon` 和 `tipseek exon -h` 显示常用参数。`tipseek exon --help-all` 列出该模块的高级参数和原名，`tipseek --help-all` 列出全局索引。
+
+```bash
+cli/tipseek --help
+cli/tipseek help exon
+cli/tipseek exon --help-all
+
+cli/tipseek gene -f samples.tsv -r refs -o genes -p auto
+cli/tipseek exon -f samples.tsv -r refs -o exons --proteins proteins -p 8
+cli/tipseek uce -f samples.tsv -r probes -o loci --flank-stats
+cli/tipseek profile -f samples.tsv -r markers.fasta -o support
+cli/tipseek its2 -f samples.tsv -r markers.fasta -o copies --copy-mode host
+cli/tipseek sco --run exons -o standard
+cli/tipseek sco --run exons -o sensitive --sensitive --panel refs --library pairs.tsv
+```
+
+| 简写 | 等价的原命令 | 注意事项 |
+| --- | --- | --- |
+| `gene` | `--assembly-mode gene` | 与省略模式相同，输出家族候选序列。 |
+| `exon` | `--assembly-mode exon` | 默认翻译核酸参考，可按家族提供蛋白参考。 |
+| `uce` | `filter assemble --assembly-mode uce` | 提取后停止。如需继续合并和建树，请用不带阶段名的 `--assembly-mode uce`。 |
+| `profile` | `profile` / `profiling` / `its2` | 使用 Themisto 统计标记支持度。 |
+| `its2 --copy-mode host` | `profiling --profile-copy-mode host` | 必须指定 `host` 或 `symbiont`，并提供独立的 R1 和 R2 文件。 |
+| `sco --sensitive` | `sco --mode sensitive` | 复用 Exon 结果。需要参考面板、双端文库 TSV 和新输出目录。默认仍为 Standard。 |
+
+同一参数只写一次。例如，`exon --flank` 对应 `--gene-flank`，`mito --flank` 对应 `--mito-flank`。Exon 的 `--proteins`、`--backend`、`--backbone-id` 分别指定蛋白目录、注释后端和 SCO 参考序列 ID。`sco --backbone` 读取的是清单文件。CPU 预算默认仍为 `-p auto`，读段和注释存储默认仍为 `--read-storage gm2` 和 `--annotation-storage files`。
+
+需要自定义阶段组合时沿用下方原命令。请勿在新增工作流名后追加阶段命令或 `--assembly-mode`。恢复已有任务时，请保持原参数顺序，并在支持续跑的流程中加上 `--resume`。
+
+### 阶段命令与原有工作流
+
 阶段子命令可按执行顺序列出；`mito`、`rad`、`population` 和 `te` 等独立流程会选择自己的固定计划：
 
 | 子命令 | 功能 |
@@ -152,7 +187,7 @@ Linux 预编译包会自动启用 [miniprot Batch V4](../../docs/exon_ZH.md#可�
 | `sco` | 从 Exon 缓存重建 SCO，使用独立输出目录 |
 | `export-fastq` | 将 TSR 中通过复筛的读段按家族导出为 FASTQ |
 | `filter` | 根据参考 k-mer 从原始数据招募 reads |
-| `profiling` | 参考序列级 marker 支持；可选 ITS2 多拷贝恢复 |
+| `profile` / `profiling` / `its2` | 参考序列级 marker 支持；可选 ITS2 多拷贝恢复 |
 | `refilter` | 进一步分配和过滤每个 locus 的 reads |
 | `assemble` | 使用 wDBG 组装目标序列 |
 | `gene-resolve` | 比对、建基因树并解析严格一对一子树 |
@@ -192,10 +227,11 @@ UCE 模式用于从 genome skimming 或 target capture reads 恢复 UCE core 及
 
 可选 `--uce-alignment-shadow` 只收集有界的内部比对证据，不改变自动 reads 选择；默认关闭。
 
+下例还会合并位点并建树。仅需提取时请使用 `cli/tipseek uce -f samples.tsv -r references -o output -p 8`。
+
 ```bash
-cli/tipseek \
-  -f samples.tsv -r references -o output -p 8 \
-  --assembly-mode uce
+cli/tipseek --assembly-mode uce \
+  -f samples.tsv -r references -o output -p 8
 ```
 
 组装策略、后端选择、rescue、cache 和 QC 见[Assembler 章节](../../docs/assembler_ZH.md)。本手册只保留参数定义；输出字段见[输出文件说明](output.md)。
@@ -205,22 +241,22 @@ cli/tipseek \
 Profiling 执行一次招募、Themisto 伪比对并输出参考序列级支持，默认不组装。它需要一个 `.fa` 或 `.fasta` marker 参考库；`--profile-group-map` 可选，仅增加 group 注释列。
 
 ```bash
-cli/tipseek profiling \
+cli/tipseek profile \
   -f samples.tsv -r marker_reference.fasta \
   -o output -p 8
 ```
 
-profiling 专用参数只保留 `--profile-copy-mode host|symbiont`、`--profile-group-map TSV` 和 `--profile-decoy FASTA`。多拷贝恢复要求分别提供 R1/R2，保留未解决候选；共享索引用 `--reference-cache-dir`，并发样本数用 `-p`。Themisto 从 PATH 调用。旧版 profiling 阈值/k-mer、程序路径、专用缓存及强制重建参数会报错；沿用 k=21、阈值 0.8、有效 k-mer 比例 0.5、索引内存 2 GB 的默认值。迁移与结果解释见下方章节。
+使用 `profile` 或 `its2` 时可用 `--copy-mode host|symbiont`、`--group-map TSV` 和 `--decoy FASTA`。旧命令 `profiling` 仍使用带 `--profile-` 前缀的原参数。多拷贝恢复要求分别提供 R1/R2，保留未解决候选；共享索引用 `--reference-cache-dir`，并发样本数用 `-p`。Themisto 从 PATH 调用。旧版 profiling 阈值/k-mer、程序路径、专用缓存及强制重建参数会报错；沿用 k=21、阈值 0.8、有效 k-mer 比例 0.5、索引内存 2 GB 的默认值。迁移与结果解释见下方章节。
 
 输入、decoy、cache、QC 与定量解释见[Profiling 章节](../../docs/profiling_ZH.md)。
 
 ### 4.3 Gene 家族恢复与解析
 
-默认调用就是完整的 gene 候选恢复流程：每个 bait FASTA 为一个 family，可含多个物种。它输出候选而不直接宣称单拷贝。`--assembly-mode exon` 在此基础上增加蛋白引导的结构注释，不再使用单独子命令。
+默认调用就是完整的 gene 候选恢复流程：每个 bait FASTA 为一个 family，可含多个物种。它输出候选而不直接宣称单拷贝。`--assembly-mode exon` 和 v1.8.0 的 `exon` 简写均在此基础上增加蛋白引导的结构注释。
 
 ```bash
 cli/tipseek -f samples.tsv -r family_reference -o gene_output -p 8
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv -r family_reference -o exon_output -p 8
 cli/tipseek gene-resolve --gene-input exon_output/exon -o gene_resolved -p 8
 ```
@@ -319,7 +355,7 @@ cli/tipseek stats \
 
 ## 7. 参数参考
 
-以下列出主要公开参数及当前默认值。运行 `cli/tipseek -h` 可查看同版本的完整帮助。
+以下列出主要公开参数及当前默认值。v1.8.0 可用 `cli/tipseek --help-all` 查看完整参数索引。
 
 ### 7.1 通用输入与并行
 

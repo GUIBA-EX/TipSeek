@@ -18,11 +18,13 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ## Choose a workflow
 
+Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common options and `cli/tipseek exon --help-all` for the full list. Existing commands and stage chains still work. See the [v1.8.0 command reference](manual/EN_US/command_line.md#workflow-shortcuts) for equivalent commands.
+
 | Goal | Command | Main output |
 | --- | --- | --- |
-| [Recover UCEs and flanks](docs/assembler_EN.md) | `filter assemble --assembly-mode uce` | Contigs, locus support and sample summaries |
-| [Recover nuclear genes](docs/gene_EN.md) | Default workflow | Candidate sequences by sample and gene family |
-| [Annotate exons and introns](docs/exon_EN.md) | `--assembly-mode exon` | Coding sequences, exon boundaries and GFF3 annotations |
+| [Recover UCEs and flanks](docs/assembler_EN.md) | `uce` | Contigs, locus support and sample summaries |
+| [Recover nuclear genes](docs/gene_EN.md) | `gene` (default) | Candidate sequences by sample and gene family |
+| [Annotate exons and introns](docs/exon_EN.md) | `exon` | Coding sequences, exon boundaries and GFF3 annotations |
 | [Reconstruct single-copy orthologs (SCOs)](docs/exon_EN.md#sco) | `sco` | Sequences in reference coordinates and conflict reports |
 | [Assemble animal mitogenomes](docs/mitochondria_EN.md) | `mito` | Circular or partial assemblies and supporting evidence |
 
@@ -32,14 +34,14 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ### Linux x86_64
 
-The [v1.7.15 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.15) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and reuses v1.7.11 dictionaries.
+The [v1.8.0 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.0) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and reuses v1.7.11 dictionaries.
 
-[Gene and Exon assembly](docs/assembler_EN.md#gene-assembly) now builds the graph directly from rolling k-mers and reuses reference sequences for automatic k selection and projection. The command line and sample scheduling are unchanged.
+[Gene and Exon assembly](docs/assembler_EN.md#gene-assembly) builds the graph directly from rolling k-mers. v1.8.0 retains the same sample scheduling, storage defaults and biological thresholds.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.15/TipSeek-v1.7.15-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.15-linux-x86_64.tar.gz
-cd TipSeek-v1.7.15-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.0/TipSeek-v1.8.0-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.8.0-linux-x86_64.tar.gz
+cd TipSeek-v1.8.0-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -48,7 +50,7 @@ cli/tipseek --version
 For a source build, install Git, Rust via rustup, a C/C++ compiler and the zlib development files. The workspace requires Rust 1.100.1 or later and pins 1.100.1 for reproducible builds. On Linux, install the optional ISA-L development headers before building to enable accelerated gzip input (Debian/Ubuntu package `libisal-dev`). When building a tagged release as shown below, rustup uses the toolchain pinned in that tag.
 
 ```bash
-git clone --branch v1.7.15 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.8.0 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -70,22 +72,22 @@ Add one row per sample. UCE extraction requires distinct R1 and R2 files. The de
 
 ### 1. Recover UCEs and their flanks
 
-Use `filter assemble` to stop after sequence recovery. The example also records flank lengths and resource use.
+`uce` runs `filter assemble --assembly-mode uce` and stops after extraction. This example also records flank lengths and resource use.
 
 ```bash
-cli/tipseek filter assemble --assembly-mode uce \
+cli/tipseek uce \
   -f samples.tsv -r uce_references -o uce_out -p auto \
-  --uce-flank-stats --workflow-profile
+  --flank-stats --workflow-profile
 ```
 
 Start with `uce_out/sample_summary.tsv` for recovery by sample and `uce_out/uce_flanks.tsv` for flank lengths. Each sample directory contains accepted contigs in `results/` and per-locus evidence in `uce_assembly_summary.csv`.
 
-By default, TipSeek tries one round of read rescue. It uses sample reads to extend contigs and never fills missing bases from the probe. To combine loci and build a tree, omit both `filter assemble` and the extraction-only flag `--uce-flank-stats`. See [UCE options](manual/EN_US/command_line.md#73-assembly-and-uce-options) for the full command and dependencies.
+By default, TipSeek tries one round of read rescue. It uses sample reads to extend contigs and never fills missing bases from the probe. To include locus combination and tree inference, replace `cli/tipseek uce` with `cli/tipseek --assembly-mode uce` and remove `--flank-stats`. See [UCE options](manual/EN_US/command_line.md#73-assembly-and-uce-options) for the full command and dependencies.
 
 ### 2. Recover nuclear genes
 
 ```bash
-cli/tipseek -f samples.tsv -r family_references -o gene_out -p auto
+cli/tipseek gene -f samples.tsv -r family_references -o gene_out -p auto
 ```
 
 Check `gene_out/gene/family_summary.tsv` for recovered candidates. Multiple candidates can represent fragments of the same gene, so their count alone cannot establish copy number.
@@ -94,16 +96,16 @@ For paired FASTQ, add `--read-storage tsr` to a Gene or Exon run to keep recruit
 
 ### 3. Annotate exons and introns
 
-Exon mode includes gene recovery. You can start here if you need coding sequences or SCOs. Install **miniprot 0.18 or later** on your `PATH`, or install `exonerate-rs` and add `--gene-exon-backend exonerate-rs`.
+Exon mode includes gene recovery. You can start here if you need coding sequences or SCOs. Install **miniprot 0.18 or later** on your `PATH`, or install `exonerate-rs` and add `--backend exonerate-rs`.
 
 To profile Gene or Exon runs, see [Refilter timings](docs/filter_EN.md#refilter-and-optional-timings) and [assembly timings](docs/gene_EN.md#optional-assembly-timings). The Linux x86_64 package includes an [optional batch helper](docs/exon_EN.md#optional-miniprot-batching) for a separate installation of miniprot 0.18-r281.
 
 ```bash
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv -r family_references -o exon_out -p auto
 ```
 
-TipSeek translates coding nucleotide references by default. For references that contain introns, supply matching protein FASTAs with `--gene-protein-reference DIR`. Look in `exon_out/exon/` for annotations. Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` for the next step.
+TipSeek translates coding nucleotide references by default. For references that contain introns, supply matching protein FASTAs with `--proteins DIR`. Look in `exon_out/exon/` for annotations. Keep `exon_out/gene/`, `exon_out/exon/` and each sample’s `filtered_pe/` for the next step.
 
 The Linux package automatically enables [miniprot Batch V4](docs/exon_EN.md#optional-miniprot-batching) with a separate installation of miniprot 0.18-r281. Keep `cli/` and `optional/` together. Set `TIPSEEK_MINIPROT_BATCH=off` to run candidates individually.
 
@@ -123,7 +125,7 @@ cli/tipseek sco --run exon_out -o sco_standard -p auto
 
 ```bash
 printf 'sample\tread1\tread2\n1_S1\treads/S1_R1.fq.gz\treads/S1_R2.fq.gz\n' > libraries.tsv
-cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+cli/tipseek sco --run exon_out -o sco_sensitive --sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
@@ -148,14 +150,14 @@ If the default run cannot confirm a stable circle, it can exit with an error eve
 | Guide | Command | Use |
 | --- | --- | --- |
 | [Population genetics](docs/population_EN.md) | `population` | Build a cohort reference, call variants and run PCA |
-| [Marker profiling](docs/profiling_EN.md) | `profiling` | Assess marker support and recover ITS2 copies. Support alone does not identify a species |
+| [Marker profiling](docs/profiling_EN.md) | `profile` / `its2` | Assess marker support and recover ITS2 copies. Support alone does not identify a species |
 | [RAD data](docs/rad_EN.md) | `rad-probe` → `rad` → `rad-validate` | Add whole-genome samples to RAD matrices and validate both arms |
 | [Repetitive DNA](docs/te_EN.md) | `te` | Build a repeat library and estimate repeat abundance without a reference genome |
 
 ## Reproducibility
 
 - Record `cli/tipseek --version --verbose` and keep the run manifests. File metadata checks can miss edits that preserve both size and modification time.
-- To resume a native UCE `filter assemble` run, repeat the same command with `--resume`. Keep the sample table at the same path. Append new rows without changing or reordering existing ones.
+- To resume a native `uce` extraction run, repeat the same command with `--resume`. Keep the sample table at the same path. Append new rows without changing or reordering existing ones.
 - For workflows that support cleanup, use `--cleanup-intermediates --cleanup-dry-run` to preview deletions. Finish SCO recovery before removing family reads.
 
 See the [command-line guide](manual/EN_US/command_line.md), [output reference](manual/EN_US/output.md) and [filter guide](docs/filter_EN.md) for details.
@@ -164,7 +166,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.15) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.15).
+> TipSeek contributors (2026). *TipSeek* (v1.8.0) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.0).
 
 ## Acknowledgements and license
 

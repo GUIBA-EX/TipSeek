@@ -18,11 +18,13 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ## 选择工作流
 
+运行 `cli/tipseek --help` 查看工作流，`cli/tipseek help exon` 查看常用参数，`cli/tipseek exon --help-all` 查看完整选项。v1.8.0 保留原有命令和阶段组合，详见[新旧命令对照](manual/ZH_CN/command_line.md#workflow-shortcuts)。
+
 | 研究目的 | 命令或参数 | 主要输出 |
 | --- | --- | --- |
-| [恢复 UCE 及侧翼序列](docs/assembler_ZH.md) | `filter assemble --assembly-mode uce` | 组装序列、位点支持证据和样本汇总表 |
-| [恢复核基因](docs/gene_ZH.md) | 默认流程 | 按样本和基因家族整理的候选序列 |
-| [注释外显子与内含子](docs/exon_ZH.md) | `--assembly-mode exon` | 编码序列、外显子边界和 GFF3 注释 |
+| [恢复 UCE 及侧翼序列](docs/assembler_ZH.md) | `uce` | 组装序列、位点支持证据和样本汇总表 |
+| [恢复核基因](docs/gene_ZH.md) | `gene`（默认） | 按样本和基因家族整理的候选序列 |
+| [注释外显子与内含子](docs/exon_ZH.md) | `exon` | 编码序列、外显子边界和 GFF3 注释 |
 | [重建单拷贝直系同源基因（SCO）](docs/exon_ZH.md#sco) | `sco` | 按参考坐标排列的序列及冲突记录 |
 | [组装动物线粒体基因组](docs/mitochondria_CN.md) | `mito` | 环状或部分基因组及支持证据 |
 
@@ -32,14 +34,14 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ### Linux x86_64 预编译版
 
-[v1.7.15 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.15) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/` 与 `optional/` 的相对位置。预编译包内含 ISA-L，设置 `TIPSEEK_DISABLE_ISAL=1` 可切换到 zlib-ng 或系统 zlib。MainFilter 自动选择处理器支持的指令集，可复用 v1.7.11 的字典。
+[v1.8.0 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.0) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/` 与 `optional/` 的相对位置。预编译包内含 ISA-L，设置 `TIPSEEK_DISABLE_ISAL=1` 可切换到 zlib-ng 或系统 zlib。MainFilter 自动选择处理器支持的指令集，可复用 v1.7.11 的字典。
 
-[Gene 和 Exon 组装](docs/assembler_ZH.md#gene-组装)现在直接用滚动生成的 k-mer 建图，自动选择 k 和参考投影共用标准化后的参考序列。命令行和样本调度方式保持不变。
+[Gene 和 Exon 组装](docs/assembler_ZH.md#gene-组装)直接用滚动生成的 k-mer 建图。v1.8.0 沿用原有的样本调度方式、存储格式默认值和生物学判定阈值。
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.7.15/TipSeek-v1.7.15-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.7.15-linux-x86_64.tar.gz
-cd TipSeek-v1.7.15-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.0/TipSeek-v1.8.0-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.8.0-linux-x86_64.tar.gz
+cd TipSeek-v1.8.0-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -48,7 +50,7 @@ cli/tipseek --version
 安装 Git、C/C++ 编译器和 zlib 开发包，并通过 rustup 安装 Rust。工作区要求 Rust 1.100.1 或更新版本，默认固定使用 1.100.1。Linux 上可在构建前安装 ISA-L 开发包（Debian/Ubuntu 使用 `libisal-dev`），启用 gzip 加速。按下例编译已发布版本时，rustup 会使用对应标签指定的工具链。
 
 ```bash
-git clone --branch v1.7.15 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.8.0 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -70,22 +72,22 @@ printf 'S1\t%s\t%s\n' "$PWD/reads/S1_R1.fq.gz" "$PWD/reads/S1_R2.fq.gz" > sample
 
 ### 1. 恢复 UCE 及侧翼序列
 
-使用 `filter assemble` 可在序列恢复后结束分析。以下示例同时记录侧翼长度和资源占用。
+`uce` 等价于 `filter assemble --assembly-mode uce`，提取后停止。以下示例同时记录侧翼长度和资源占用。
 
 ```bash
-cli/tipseek filter assemble --assembly-mode uce \
+cli/tipseek uce \
   -f samples.tsv -r uce_references -o uce_out -p auto \
-  --uce-flank-stats --workflow-profile
+  --flank-stats --workflow-profile
 ```
 
 先查看 `uce_out/sample_summary.tsv` 中各样本的回收情况，再查看 `uce_out/uce_flanks.tsv` 中的侧翼长度。每个样本目录下的 `results/` 保存通过筛选的组装序列，`uce_assembly_summary.csv` 记录各位点的支持证据。
 
-默认进行一轮读段补回。TipSeek 仅用样本读段延伸序列，不用探针序列填补缺口。若要继续合并位点并建树，请同时去掉 `filter assemble` 和仅适用于提取流程的 `--uce-flank-stats`。完整命令及所需软件见 [UCE 参数说明](manual/ZH_CN/command_line.md#73-组装与-uce)。
+默认进行一轮读段补回。TipSeek 仅用样本读段延伸序列，不用探针序列填补缺口。若还要合并位点并建树，请把命令开头的 `cli/tipseek uce` 换成 `cli/tipseek --assembly-mode uce`，并去掉 `--flank-stats`。完整命令及所需软件见 [UCE 参数说明](manual/ZH_CN/command_line.md#73-组装与-uce)。
 
 ### 2. 恢复核基因
 
 ```bash
-cli/tipseek -f samples.tsv -r family_references -o gene_out -p auto
+cli/tipseek gene -f samples.tsv -r family_references -o gene_out -p auto
 ```
 
 在 `gene_out/gene/family_summary.tsv` 中查看各家族的候选序列统计。同一基因的多个片段可能分别成为候选序列，因此不能仅凭候选数判断拷贝数。
@@ -94,16 +96,16 @@ cli/tipseek -f samples.tsv -r family_references -o gene_out -p auto
 
 ### 3. 注释外显子与内含子
 
-Exon 模式已包含核基因恢复步骤。需要编码序列或 SCO 时，可以直接从这里开始。默认使用 **miniprot 0.18 或更高版本**，请确保可从 `PATH` 调用。也可安装 `exonerate-rs`，并在命令中加上 `--gene-exon-backend exonerate-rs`。
+Exon 模式已包含核基因恢复步骤。需要编码序列或 SCO 时，可以直接从这里开始。默认使用 **miniprot 0.18 或更高版本**，请确保可从 `PATH` 调用。也可安装 `exonerate-rs`，并在命令中加上 `--backend exonerate-rs`。
 
 Gene 和 Exon 流程支持按需开启 [Refilter 计时](docs/filter_ZH.md#refilter-与可选计时)和[组装阶段计时](docs/gene_ZH.md#可选的组装阶段计时)。Linux x86_64 预编译包另附[可选的 miniprot 批处理组件](docs/exon_ZH.md)，需单独安装 miniprot 0.18-r281。
 
 ```bash
-cli/tipseek --assembly-mode exon \
+cli/tipseek exon \
   -f samples.tsv -r family_references -o exon_out -p auto
 ```
 
-TipSeek 默认将编码区核酸参考翻译为蛋白质。若参考序列含有内含子，可用 `--gene-protein-reference DIR` 提供对应的蛋白质 FASTA。注释结果位于 `exon_out/exon/`。如需重建 SCO，请保留 `exon_out/gene/`、`exon_out/exon/` 及各样本目录下的 `filtered_pe/`。
+TipSeek 默认将编码区核酸参考翻译为蛋白质。若参考序列含有内含子，可用 `--proteins DIR` 提供对应的蛋白质 FASTA。注释结果位于 `exon_out/exon/`。如需重建 SCO，请保留 `exon_out/gene/`、`exon_out/exon/` 及各样本目录下的 `filtered_pe/`。
 
 Linux 预编译包会自动启用 [miniprot Batch V4](docs/exon_ZH.md#可选的-miniprot-批处理)。请单独安装 miniprot 0.18-r281，并保留解压后的 `cli/` 和 `optional/` 目录结构。设置 `TIPSEEK_MINIPROT_BATCH=off` 可恢复逐条比对。
 
@@ -123,7 +125,7 @@ cli/tipseek sco --run exon_out -o sco_standard -p auto
 
 ```bash
 printf 'sample\tread1\tread2\n1_S1\treads/S1_R1.fq.gz\treads/S1_R2.fq.gz\n' > libraries.tsv
-cli/tipseek sco --run exon_out -o sco_sensitive --mode sensitive \
+cli/tipseek sco --run exon_out -o sco_sensitive --sensitive \
   --panel family_references --library libraries.tsv -p auto
 ```
 
@@ -148,14 +150,14 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 | 使用指南 | 命令 | 用途 |
 | --- | --- | --- |
 | [群体遗传分析](docs/population_ZH.md) | `population` | 构建群体参考序列、检测变异并进行主成分分析 |
-| [标记分析](docs/profiling_ZH.md) | `profiling` | 评估标记支持度并恢复 ITS2 多拷贝序列。仅凭支持度不能鉴定物种 |
+| [标记分析](docs/profiling_ZH.md) | `profile` / `its2` | 评估标记支持度并恢复 ITS2 多拷贝序列。仅凭支持度不能鉴定物种 |
 | [RAD 数据整合](docs/rad_CN.md) | `rad-probe` → `rad` → `rad-validate` | 将全基因组测序样本加入 RAD 矩阵，验证位点两侧的序列 |
 | [重复序列分析](docs/te_ZH.md) | `te` | 无需参考基因组即可构建重复序列库并估计丰度 |
 
 ## 复现与续跑
 
 - 记录 `cli/tipseek --version --verbose` 输出的版本信息，保留运行清单。若文件大小和修改时间均未变化，程序可能无法识别内容变动。
-- 原生 UCE 的 `filter assemble` 流程支持按样本续跑。在原命令后加上 `--resume`，保持样本表路径不变。可以在表尾追加新样本，请勿修改或重排原有行。
+- 原生 `uce` 提取流程支持按样本续跑。在原命令后加上 `--resume`，保持样本表路径不变。可以在表尾追加新样本，请勿修改或重排原有行。
 - 对支持清理的流程，使用 `--cleanup-intermediates --cleanup-dry-run` 预览待删除文件。先完成 SCO 重建，再清理家族读段。
 
 详细说明见[命令行指南](manual/ZH_CN/command_line.md)、[输出文件说明](manual/ZH_CN/output.md)和[读段筛选指南](docs/filter_ZH.md)。
@@ -164,7 +166,7 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 
 请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
 
-> TipSeek contributors (2026). *TipSeek* (v1.7.15) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.7.15).
+> TipSeek contributors (2026). *TipSeek* (v1.8.0) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.0).
 
 ## 致谢与许可
 
