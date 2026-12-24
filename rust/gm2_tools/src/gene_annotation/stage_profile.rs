@@ -30,6 +30,19 @@ stages! {
     PUBLISH => "wall.publish",
     AUDIT => "worker.read_audit",
     ALIGN => "worker.screen_align",
+    INDEX => "worker.screen_index",
+    TRANSLATE => "worker.screen_translate",
+    MATCH => "worker.screen_match",
+    FILTER => "worker.screen_filter",
+    PACK => "worker.batch_prepare",
+    SPAWN => "worker.batch_spawn",
+    IPC => "worker.batch_io_wait",
+    SPLIT => "worker.batch_parse",
+    PANEL => "helper.panel_prepare",
+    SKETCH => "helper.target_sketch",
+    LOOKUP => "helper.seed_merge",
+    MAP => "helper.map",
+    EMIT => "helper.emit",
     PARSE => "worker.parse_models",
     WRITE => "worker.write_models",
     CACHE => "worker.cached_models",
@@ -38,6 +51,55 @@ stages! {
     COPY => "worker.copy_resolution",
     EXTEND => "worker.extension",
     OUTPUT => "worker.sco_output",
+}
+
+pub(super) fn enabled() -> bool {
+    ENABLED.load(Relaxed)
+}
+
+pub(super) struct Counter(&'static str, AtomicU64);
+impl Counter {
+    pub(super) fn add(&self, n: usize) {
+        if enabled() {
+            self.1.fetch_add(n as u64, Relaxed);
+        }
+    }
+}
+macro_rules! counters {
+    ($($id:ident => $name:literal),+ $(,)?) => {
+        $(pub(super) static $id: Counter = Counter($name, AtomicU64::new(0));)+
+        static COUNTERS: &[&Counter] = &[$(&$id),+];
+    };
+}
+counters! {
+    CANDIDATES => "candidates",
+    ACCEPTED => "accepted",
+    BATCHES => "batch_calls",
+    RETRIES => "fallback_targets",
+    QUERIES => "protein_queries",
+    HITS => "shared_seed_queries",
+    SPARSE => "sparse_targets",
+}
+pub(super) fn screen_times((translate, lookup): (std::time::Duration, std::time::Duration)) {
+    TRANSLATE
+        .nanos
+        .fetch_add(translate.as_nanos() as u64, Relaxed);
+    MATCH.nanos.fetch_add(lookup.as_nanos() as u64, Relaxed);
+}
+
+pub(super) fn helper_stats([panel, sketch, lookup, map, emit, queries, hits, sparse]: [u64; 8]) {
+    for (stage, value) in [
+        (&PANEL, panel),
+        (&SKETCH, sketch),
+        (&LOOKUP, lookup),
+        (&MAP, map),
+        (&EMIT, emit),
+    ] {
+        stage.nanos.fetch_add(value, Relaxed);
+    }
+    for (counter, value) in [(&QUERIES, queries), (&HITS, hits), (&SPARSE, sparse)] {
+        counter.1.fetch_add(value, Relaxed);
+    }
 }
 
 pub(super) struct Span(&'static Stage, Option<Instant>);
@@ -79,6 +141,11 @@ impl Drop for Report {
             "{}_PROJECTION_CACHE\tmemory={memory}\tdisk={disk}\tmisses={misses}\terrors={errors}",
             self.0
         );
+        if self.0 == "EXON" {
+            for counter in COUNTERS {
+                eprintln!("EXON_COUNT\t{}\t{}", counter.0, counter.1.load(Relaxed));
+            }
+        }
         for stage in ALL {
             let ns = stage.nanos.load(Relaxed);
             if ns != 0 {

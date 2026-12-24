@@ -631,6 +631,7 @@ fn select_reference_translations(
 }
 
 fn prepare_annotation_references(
+    job: Option<&family_scheduler::Job>,
     nucleotide_references: &Path,
     external_proteins: Option<&Path>,
     derived_dir: &Path,
@@ -640,7 +641,11 @@ fn prepare_annotation_references(
     fs::create_dir_all(derived_dir)?;
     writeln!(manifest, "family_id\treference_sequence\tprotein_id\tsource\tstrand\tframe\tnucleotide_length\tamino_acid_length\tinternal_stops\tambiguous_amino_acids\tstarts_with_methionine\tterminal_stop\tselection_score\tselected\tstatus")?;
     let mut family_proteins = BTreeMap::new();
-    for nucleotide_path in sorted_directory_paths(nucleotide_references)? {
+    let paths = match job {
+        Some(j) => j.reference.iter().cloned().collect(),
+        None => sorted_directory_paths(nucleotide_references)?,
+    };
+    for nucleotide_path in paths {
         let Some(family) = family_id(&nucleotide_path) else {
             continue;
         };
@@ -1218,7 +1223,15 @@ fn append_fasta_records<'a, H: AsRef<str>>(
     if records.peek().is_none() {
         return Ok(());
     }
-    let mut writer = BufWriter::new(File::options().create(true).append(true).open(path)?);
+    let open = || File::options().create(true).append(true).open(path);
+    let file = match open() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(path.parent().ok_or(e)?)?;
+            open()?
+        }
+        other => other?,
+    };
+    let mut writer = BufWriter::new(file);
     for (header, sequence) in records {
         writeln!(writer, ">{}\n{sequence}", header.as_ref())?;
     }
@@ -1646,6 +1659,7 @@ fn annotate(
     shadow_executable: Option<PathBuf>,
 ) -> io::Result<()> {
     annotate_with_reads(
+        None,
         input,
         nucleotide_references,
         external_proteins,
@@ -1666,6 +1680,7 @@ fn annotate(
 
 #[allow(clippy::too_many_arguments)]
 fn annotate_with_reads(
+    job: Option<&family_scheduler::Job>,
     input: PathBuf,
     nucleotide_references: PathBuf,
     external_proteins: Option<PathBuf>,
@@ -1780,22 +1795,24 @@ fn annotate_with_reads(
     let unresolved_dir = out.join("unresolved");
     let work_dir = out.join(".work");
     let derived_reference_dir = manifest_dir.join("derived_proteins");
-    for directory in [
-        &manifest_dir,
-        &models_dir,
-        &cds_dir,
-        &protein_dir,
-        &exon_dir,
-        &sco_dir,
-        &intron_dir,
-        &gene_dir,
-        &flanked_dir,
-        &super_dir,
-        &unresolved_dir,
-        &work_dir,
-        &derived_reference_dir,
-    ] {
-        fs::create_dir_all(directory)?;
+    // Family workers materialize only populated FASTA directories. The
+    // scheduler creates the public directory layout once at merge time.
+    fs::create_dir_all(&manifest_dir)?;
+    fs::create_dir_all(&models_dir)?;
+    if job.is_none() {
+        for directory in [
+            &cds_dir,
+            &protein_dir,
+            &exon_dir,
+            &sco_dir,
+            &intron_dir,
+            &gene_dir,
+            &flanked_dir,
+            &super_dir,
+            &unresolved_dir,
+        ] {
+            fs::create_dir_all(directory)?;
+        }
     }
     fs::write(
         manifest_dir.join("execution.tsv"),
@@ -1848,17 +1865,26 @@ fn annotate_with_reads(
         .map(|exe| gm2_tools::gene_annotation::shadow::ShadowAudit::new(exe, &out))
         .transpose()?;
     let mut wanted = BTreeSet::new();
-    for sample in sorted_directory_paths(&input.join("samples"))? {
-        let directory = sample.join("candidates");
-        if directory.is_dir() {
-            wanted.extend(
-                sorted_directory_paths(&directory)?
-                    .iter()
-                    .filter_map(|path| family_id(path)),
-            );
+    let mut samples = Vec::new();
+    if let Some(j) = job {
+        samples.push((
+            input.join("samples").join(&j.sample),
+            vec![j.candidate.clone()],
+        ));
+    } else {
+        for sample in sorted_directory_paths(&input.join("samples"))? {
+            let directory = sample.join("candidates");
+            if directory.is_dir() {
+                samples.push((sample, sorted_directory_paths(&directory)?));
+            }
         }
     }
+    for (_, paths) in &samples {
+        wanted.extend(paths.iter().filter_map(|p| family_id(p)));
+    }
+    let multi_sample = samples.len() > 1;
     let family_proteins = prepare_annotation_references(
+        job,
         &nucleotide_references,
         external_proteins.as_deref(),
         &derived_reference_dir,
@@ -1903,7 +1929,7 @@ fn annotate_with_reads(
     };
     let mut eligible_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
 
-    for sample_path in sorted_directory_paths(&input.join("samples"))? {
+    for (sample_path, paths) in samples {
         if !sample_path.is_dir() {
             continue;
         }
@@ -1912,32 +1938,16 @@ fn annotate_with_reads(
             .unwrap()
             .to_string_lossy()
             .to_string();
-        let candidates_dir = sample_path.join("candidates");
-        if !candidates_dir.is_dir() {
-            continue;
-        }
-        let assembly = sample_path.join("candidate_assembly.tsv");
-        let mut unanchored = BTreeSet::new();
-        if assembly.exists() {
-            let mut table = csv::ReaderBuilder::new()
-                .delimiter(b'\t')
-                .from_path(&assembly)?;
-            let headers = table.headers()?.clone();
-            let columns = ["family_id", "candidate", "assembler_seed_position"]
-                .map(|name| headers.iter().position(|h| h == name));
-            if let [Some(f), Some(c), Some(p)] = columns {
-                for row in table.records() {
-                    let row = row?;
-                    if row.get(p) == Some("-2") {
-                        unanchored.insert((row[f].to_owned(), row[c].to_owned()));
-                    }
-                }
-            }
-        }
-        for fasta in sorted_directory_paths(&candidates_dir)? {
+        let groups = if job.is_none() {
+            family_scheduler::read_unanchored(&sample_path)?
+        } else {
+            BTreeMap::new()
+        };
+        for fasta in paths {
             let Some(family) = family_id(&fasta) else {
                 continue;
             };
+            let unanchored = job.map(|j| &j.unanchored).or_else(|| groups.get(&family));
             let records = read_dna_fasta(&fasta)?;
             let Some(protein_path) = family_proteins.get(&family).cloned() else {
                 for record in &records {
@@ -1978,7 +1988,9 @@ fn annotate_with_reads(
                 .map(|(id, seq)| (id.clone(), seq.len()))
                 .collect();
             let family_work = work_dir.join(&sample).join(&family);
-            fs::create_dir_all(&family_work)?;
+            if helper.is_none_or(|driver| !driver.stream) {
+                fs::create_dir_all(&family_work)?;
+            }
             let mut candidate_map: BTreeMap<String, (String, String)> = BTreeMap::new();
             for (index, record) in records.iter().enumerate() {
                 let internal = format!("TSK{:06}", index + 1);
@@ -2009,84 +2021,105 @@ fn annotate_with_reads(
                 &candidate_map,
             )?;
             drop(audit_time);
+            let index_time = stage_profile::INDEX.start();
             let protein_screen = gm2_tools::gene_annotation::screen::ProteinScreen::new(
                 protein_sequences.values().map(String::as_str),
             );
+            drop(index_time);
             let mut built_models = Vec::new();
             let mut handled_candidates = BTreeSet::new();
             let mut searched = BTreeSet::new();
             let jobs: Vec<_> = candidate_map.iter().collect();
             type Job<'a> = (&'a String, &'a (String, String));
-            let prepare =
-                |chunk: &[Job<'_>]| -> io::Result<Vec<Option<(AnnotationOutput, String)>>> {
-                    let mut accepted = Vec::new();
-                    let mut slots = Vec::new();
-                    for (slot, &(internal, (candidate, sequence))) in chunk.iter().enumerate() {
-                        if unanchored.contains(&(family.clone(), candidate.clone()))
-                            && !protein_screen.supports(sequence)
-                        {
-                            let short_supported = (30..60).contains(&sequence.len()) && {
-                                let (count, covered) = reads.segment_support(
-                                    candidate,
-                                    gm2_tools::gene_annotation::Interval::new(0, sequence.len())
-                                        .unwrap(),
-                                );
-                                protein_screen.supports_read_backed_short(sequence, count, covered)
-                            };
-                            if !short_supported {
-                                continue;
-                            }
+            let align = |chunk: &[Job<'_>]| -> io::Result<Vec<(AnnotationOutput, String)>> {
+                if let Some(driver) = helper {
+                    let prepare = stage_profile::PACK.start();
+                    let targets: Vec<_> = chunk
+                        .iter()
+                        .map(|(id, (_, seq))| (id.as_str(), seq.as_str()))
+                        .collect();
+                    drop(prepare);
+                    match miniprot_batch::run(
+                        driver,
+                        &family_work,
+                        &protein_path,
+                        max_intron,
+                        &targets,
+                    ) {
+                        Ok(outputs) => return Ok(outputs),
+                        Err(err) => {
+                            stage_profile::RETRIES.add(chunk.len());
+                            eprintln!("Batch failed for {sample}/{family}: {err}. Retrying individual candidates.");
+                            fs::create_dir_all(&family_work)?;
                         }
-                        slots.push(slot);
-                        accepted.push((internal.as_str(), sequence.as_str()));
                     }
-                    let mut results: Vec<_> = (0..chunk.len()).map(|_| None).collect();
-                    if accepted.is_empty() {
-                        return Ok(results);
-                    }
-                    if let Some(driver) = helper {
-                        match miniprot_batch::run(driver,&family_work,&protein_path,max_intron,&accepted) {
-                        Ok(outputs)=>{
-                            for (&slot,result) in slots.iter().zip(outputs){results[slot]=Some(result);}
-                            return Ok(results);
-                        }
-                        Err(err)=> eprintln!("Batch failed for {sample}/{family}: {err}. Retrying individual candidates."),
-                    }
-                    }
-                    for (&slot, (internal, sequence)) in slots.iter().zip(accepted) {
+                }
+                chunk
+                    .iter()
+                    .map(|(internal, (_, sequence))| {
                         let path = family_work.join(format!("{internal}.targets.fasta"));
                         fs::write(&path, format!(">{internal}\n{sequence}\n"))?;
-                        results[slot] = Some(backend.run(
+                        backend.run(
                             &path,
                             &protein_path,
                             "1",
                             max_intron,
                             &family_raw.join(internal),
-                        )?);
-                    }
-                    Ok(results)
-                };
-            // Same family workers and concurrency budget. Only the number
-            // of independent targets submitted per process changes.
+                        )
+                    })
+                    .collect()
+            };
+            let mut scratch =
+                gm2_tools::gene_annotation::screen::ScreenScratch::new(stage_profile::enabled());
             let chunk_size = helper.map_or(1, |driver| driver.limit);
             let mut next_candidate = 0;
             while next_candidate < jobs.len() {
-                let end = (next_candidate
-                    + family_scheduler::candidate_width(workers) * chunk_size)
-                    .min(jobs.len());
-                let batch = &jobs[next_candidate..end];
-                next_candidate = end;
                 let align_time = stage_profile::ALIGN.start();
-                let outputs =
-                    if batch.len() <= chunk_size {
-                        prepare(batch)?
+                let filter = stage_profile::FILTER.start();
+                let capacity = family_scheduler::candidate_width(workers) * chunk_size;
+                let start = next_candidate;
+                let mut accepted = Vec::new();
+                let mut slots = Vec::new();
+                // Keep only one wave of accepted candidates. Rejected slots
+                // are replayed in place, including a wholly rejected tail.
+                while next_candidate < jobs.len() && accepted.len() < capacity {
+                    let slot = next_candidate;
+                    next_candidate += 1;
+                    let job @ (_, (candidate, sequence)) = jobs[slot];
+                    if unanchored.is_some_and(|ids| ids.contains(candidate))
+                        && !protein_screen.supports_with(sequence, &mut scratch)
+                    {
+                        let short_supported = (30..60).contains(&sequence.len()) && {
+                            let (count, covered) = reads.segment_support(
+                                candidate,
+                                gm2_tools::gene_annotation::Interval::new(0, sequence.len())
+                                    .unwrap(),
+                            );
+                            protein_screen.supports_read_backed_short(sequence, count, covered)
+                        };
+                        if !short_supported {
+                            continue;
+                        }
+                    }
+                    slots.push(slot - start);
+                    accepted.push(job);
+                }
+                let batch = &jobs[start..next_candidate];
+                stage_profile::CANDIDATES.add(batch.len());
+                stage_profile::ACCEPTED.add(accepted.len());
+                drop(filter);
+                let aligned =
+                    if accepted.is_empty() {
+                        Vec::new()
+                    } else if accepted.len() <= chunk_size {
+                        align(&accepted)?
                     } else {
                         std::thread::scope(|scope| {
-                            let handles: Vec<_> = batch
+                            let handles: Vec<_> = accepted
                                 .chunks(chunk_size)
-                                .map(|chunk| scope.spawn(|| prepare(chunk)))
+                                .map(|chunk| scope.spawn(|| align(chunk)))
                                 .collect();
-                            let mut results = Vec::with_capacity(batch.len());
+                            let mut results = Vec::with_capacity(accepted.len());
                             for handle in handles {
                                 results.extend(handle.join().map_err(|_| {
                                     io::Error::other("annotation worker panicked")
@@ -2095,6 +2128,14 @@ fn annotate_with_reads(
                             Ok::<_, io::Error>(results)
                         })?
                     };
+                // Keep memory proportional to accepted targets, even if an
+                // entire family fails screening.
+                let mut ready = slots.into_iter().zip(aligned).peekable();
+                let outputs = (0..batch.len()).map(|slot| {
+                    ready
+                        .next_if(|(index, _)| *index == slot)
+                        .map(|(_, output)| output)
+                });
                 drop(align_time);
                 let _parse_time = stage_profile::PARSE.start();
                 for (&(internal, (candidate, sequence)), output) in batch.iter().zip(outputs) {
@@ -2585,6 +2626,7 @@ fn annotate_with_reads(
                         let target_path =
                             family_work.join(format!("{derived_internal}.targets.fasta"));
                         {
+                            fs::create_dir_all(&family_work)?;
                             let mut writer = BufWriter::new(File::create(&target_path)?);
                             writeln!(writer, ">{derived_internal}\n{padded_sequence}")?;
                         }
@@ -3058,6 +3100,9 @@ fn annotate_with_reads(
                     )?;
                 }
             }
+            if stage_profile::enabled() {
+                stage_profile::screen_times(scratch.times());
+            }
             if let Some(sink) = gff {
                 sink.finish()?;
             }
@@ -3091,12 +3136,7 @@ fn annotate_with_reads(
     drop(sco_manifest);
     projection_manifest.flush()?;
     drop(projection_manifest);
-    if sorted_directory_paths(&input.join("samples"))?
-        .iter()
-        .filter(|p| p.join("candidates").is_dir())
-        .count()
-        > 1
-    {
+    if multi_sample {
         sco_rebuild::recover(
             &out,
             &input,
@@ -3107,7 +3147,9 @@ fn annotate_with_reads(
             config,
         )?;
     }
-    fs::remove_dir_all(&work_dir)?;
+    if work_dir.try_exists()? {
+        fs::remove_dir_all(&work_dir)?;
+    }
     Ok(())
 }
 
@@ -3727,6 +3769,7 @@ fn main() -> io::Result<()> {
             },
         ),
         "annotate" => annotate_with_reads(
+            None,
             option_path(&options, "--input"),
             option_path(&options, "--nucleotide-reference"),
             optional_path(&options, "--protein-reference"),
@@ -4027,6 +4070,7 @@ mod tests {
         let mut manifest = Vec::new();
 
         let selected = prepare_annotation_references(
+            None,
             &references,
             Some(&proteins),
             &derived,
@@ -4059,7 +4103,7 @@ mod tests {
         let mut manifest = Vec::new();
 
         let selected =
-            prepare_annotation_references(&references, None, &derived, &mut manifest, None)
+            prepare_annotation_references(None, &references, None, &derived, &mut manifest, None)
                 .unwrap();
 
         assert!(!selected.contains_key("fam1"));
@@ -4114,6 +4158,7 @@ mod tests {
         let marker = reads.join("f_1.fq");
         fs::write(&marker, "protected").unwrap();
         let result = annotate_with_reads(
+            None,
             input,
             root.join("refs"),
             None,

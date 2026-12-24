@@ -21,16 +21,41 @@ pub(super) fn candidate_width(fallback: usize) -> usize {
     })
 }
 
-struct Job {
-    sample: String,
+pub(super) struct Job {
+    pub sample: String,
     family: String,
-    input: PathBuf,
-    references: PathBuf,
+    pub candidate: PathBuf,
+    pub reference: Option<PathBuf>,
+    pub unanchored: HashSet<String>,
     output: PathBuf,
 }
 
-fn link_or_copy(source: &Path, target: &Path) -> io::Result<()> {
-    fs::hard_link(source, target).or_else(|_| fs::copy(source, target).map(|_| ()))
+// Workers need only the set of unanchored candidate IDs, not a copy of
+// candidate_assembly.tsv and a separate input tree for every family.
+pub(super) fn read_unanchored(sample: &Path) -> io::Result<BTreeMap<String, HashSet<String>>> {
+    let path = sample.join("candidate_assembly.tsv");
+    let mut groups = BTreeMap::<String, HashSet<String>>::new();
+    if !path.try_exists()? {
+        return Ok(groups);
+    }
+    let mut table = csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .from_path(&path)?;
+    let headers = table.headers()?;
+    let columns = ["family_id", "candidate", "assembler_seed_position"]
+        .map(|name| headers.iter().position(|h| h == name));
+    let mut row = csv::StringRecord::new();
+    while table.read_record(&mut row)? {
+        if let [Some(f), Some(c), Some(p)] = columns {
+            if row.get(p) == Some("-2") {
+                groups
+                    .entry(row[f].to_owned())
+                    .or_default()
+                    .insert(row[c].to_owned());
+            }
+        }
+    }
+    Ok(groups)
 }
 
 // Only shared table destinations stay open. Per-family TSVs (masks,
@@ -207,64 +232,18 @@ pub(super) fn annotate(
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        // Parse the sample-wide assembly audit once. Copying it into every
-        // task would make 7,000 workers repeatedly scan the entire table.
-        let assembly = sample_path.join("candidate_assembly.tsv");
-        let mut assembly_header = None;
-        let mut assembly_rows: BTreeMap<String, Vec<csv::StringRecord>> = BTreeMap::new();
-        if assembly.is_file() {
-            let mut reader = csv::ReaderBuilder::new()
-                .delimiter(b'\t')
-                .from_path(&assembly)?;
-            let header = reader.headers()?.clone();
-            if let Some(column) = header.iter().position(|name| name == "family_id") {
-                for row in reader.records() {
-                    let row = row?;
-                    assembly_rows
-                        .entry(row[column].to_owned())
-                        .or_default()
-                        .push(row);
-                }
-            }
-            assembly_header = Some(header);
-        }
+        let mut groups = read_unanchored(&sample_path)?;
         for path in sorted_directory_paths(&candidates)? {
             let Some(family) = family_id(&path) else {
                 continue;
             };
             let task = temporary.join(format!("task_{:06}", jobs.len()));
-            let task_input = task.join("input");
-            let task_sample = task_input.join("samples").join(&sample);
-            fs::create_dir_all(task_sample.join("candidates"))?;
-            link_or_copy(
-                &path,
-                &task_sample
-                    .join("candidates")
-                    .join(path.file_name().unwrap()),
-            )?;
-            if let Some(header) = &assembly_header {
-                let mut writer = csv::WriterBuilder::new()
-                    .delimiter(b'\t')
-                    .from_path(task_sample.join("candidate_assembly.tsv"))?;
-                writer.write_record(header)?;
-                for row in assembly_rows.remove(&family).unwrap_or_default() {
-                    writer.write_record(&row)?;
-                }
-                writer.flush()?;
-            }
-            let task_references = task.join("references");
-            fs::create_dir_all(&task_references)?;
-            if let Some(reference) = reference_files.get(&family) {
-                link_or_copy(
-                    reference,
-                    &task_references.join(reference.file_name().unwrap()),
-                )?;
-            }
             jobs.push(Job {
                 sample: sample.clone(),
+                reference: reference_files.get(&family).cloned(),
+                candidate: path,
+                unanchored: groups.remove(&family).unwrap_or_default(),
                 family,
-                input: task_input,
-                references: task_references,
                 output: task.join("output"),
             });
         }
@@ -285,8 +264,9 @@ pub(super) fn annotate(
                         FAMILY_BUDGET
                             .with(|slot| *slot.borrow_mut() = Some((workers, remaining.clone())));
                         let result = annotate_with_reads(
-                            job.input.clone(),
-                            job.references.clone(),
+                            Some(job),
+                            input.to_path_buf(),
+                            references.to_path_buf(),
                             proteins.map(Path::to_path_buf),
                             job.output.clone(),
                             backend.clone(),
@@ -333,6 +313,19 @@ pub(super) fn annotate(
     })?;
     drop(workers_time);
     let merge_time = stage_profile::MERGE.start();
+    for dir in [
+        "cds",
+        "proteins",
+        "exons",
+        "sco",
+        "introns",
+        "genes",
+        "genes_flanked",
+        "supercontigs",
+        "unresolved",
+    ] {
+        fs::create_dir_all(out.join(dir))?;
+    }
     let mut merger = Merger::default();
     for job in &jobs {
         merger.merge_tree(&job.output, out, Path::new(""))?;
@@ -342,6 +335,7 @@ pub(super) fn annotate(
     if jobs.is_empty() {
         fs::remove_dir_all(&temporary)?;
         return annotate_with_reads(
+            None,
             input.to_path_buf(),
             references.to_path_buf(),
             proteins.map(Path::to_path_buf),
@@ -395,6 +389,23 @@ mod tests {
         let file = root.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn assembly_flags_are_scoped_and_deduplicated_per_family() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(read_unanchored(root.path()).unwrap().is_empty());
+        put(root.path(),"candidate_assembly.tsv",
+            "candidate\tassembler_seed_position\tfamily_id\na\t-2\tx\na\t-2\tx\na\t1\ty\nb\t-2\ty\n");
+        let flags = read_unanchored(root.path()).unwrap();
+        assert_eq!(flags["x"], HashSet::from(["a".to_owned()]));
+        assert_eq!(flags["y"], HashSet::from(["b".to_owned()]));
+        put(
+            root.path(),
+            "candidate_assembly.tsv",
+            "candidate\tfamily_id\na\tx\n",
+        );
+        assert!(read_unanchored(root.path()).unwrap().is_empty());
     }
 
     #[test]

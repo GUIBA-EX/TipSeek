@@ -5,7 +5,34 @@ use super::{fast_codon, reverse_complement};
 
 pub struct ProteinScreen<'a> {
     proteins: Vec<&'a [u8]>,
-    seeds: Vec<Vec<(usize, usize)>>,
+    offsets: Vec<usize>,
+    seeds: Seeds,
+}
+
+enum Seeds {
+    Compact(Vec<(u32, u32)>),
+    Wide(Vec<(usize, usize)>),
+}
+
+#[derive(Default)]
+pub struct ScreenScratch {
+    aa: Vec<u8>,
+    reverse: Vec<u8>,
+    profile: bool,
+    translate: std::time::Duration,
+    lookup: std::time::Duration,
+}
+
+impl ScreenScratch {
+    pub fn new(profile: bool) -> Self {
+        Self {
+            profile,
+            ..Self::default()
+        }
+    }
+    pub fn times(&self) -> (std::time::Duration, std::time::Duration) {
+        (self.translate, self.lookup)
+    }
 }
 // The low five bits are distinct for A-Z. Verify the actual triplet
 // after probing so nonstandard letters cannot introduce a false match.
@@ -25,22 +52,56 @@ fn informative(window: &[u8]) -> bool {
 impl<'a> ProteinScreen<'a> {
     pub fn new(proteins: impl Iterator<Item = &'a str>) -> Self {
         let proteins: Vec<_> = proteins.map(str::as_bytes).collect();
-        let mut seeds = vec![Vec::new(); 1 << 15];
-        for (id, protein) in proteins.iter().enumerate() {
-            // Also index triplets outside informative 10-aa windows:
-            // exact short anchors can occur on 8- or 9-aa references.
-            for (pos, seed) in protein.windows(3).enumerate() {
-                seeds[bucket(seed)].push((id, pos));
+        let mut offsets = vec![0usize; (1 << 15) + 1];
+        for protein in &proteins {
+            // Include short references even when no 10-aa window exists.
+            for seed in protein.windows(3) {
+                offsets[bucket(seed) + 1] += 1;
             }
         }
-        Self { proteins, seeds }
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let n = offsets[offsets.len() - 1];
+        let mut seeds = if u32::try_from(proteins.len()).is_ok()
+            && proteins.iter().all(|p| u32::try_from(p.len()).is_ok())
+        {
+            Seeds::Compact(vec![(0, 0); n])
+        } else {
+            Seeds::Wide(vec![(0, 0); n])
+        };
+        // Fill backwards to preserve protein and position order in each bucket.
+        for (id, protein) in proteins.iter().enumerate().rev() {
+            for (pos, seed) in protein.windows(3).enumerate().rev() {
+                let end = &mut offsets[bucket(seed) + 1];
+                *end -= 1;
+                match &mut seeds {
+                    Seeds::Compact(v) => v[*end] = (id as u32, pos as u32),
+                    Seeds::Wide(v) => v[*end] = (id, pos),
+                }
+            }
+        }
+        offsets.rotate_left(1);
+        *offsets.last_mut().unwrap() = n;
+        Self {
+            proteins,
+            seeds,
+            offsets,
+        }
+    }
+    fn matches(&self, word: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let b = bucket(word);
+        (self.offsets[b]..self.offsets[b + 1]).map(|i| match &self.seeds {
+            Seeds::Compact(v) => (v[i].0 as usize, v[i].1 as usize),
+            Seeds::Wide(v) => v[i],
+        })
     }
     fn protein_supported(&self, target: &[u8]) -> bool {
         if target.len() < 10 {
             return false;
         }
         for (pos, seed) in target.windows(3).enumerate() {
-            for &(id, qpos) in &self.seeds[bucket(seed)] {
+            for (id, qpos) in self.matches(seed) {
                 let protein = self.proteins[id];
                 if &protein[qpos..qpos + 3] != seed {
                     continue;
@@ -99,7 +160,7 @@ impl<'a> ProteinScreen<'a> {
                     if !super::local_exons::informative(word) {
                         continue;
                     }
-                    for &(id, qpos) in &self.seeds[bucket(word)] {
+                    for (id, qpos) in self.matches(word) {
                         if self.proteins[id].get(qpos..qpos + 8) != Some(word) {
                             continue;
                         }
@@ -118,12 +179,23 @@ impl<'a> ProteinScreen<'a> {
     }
 
     pub fn supports(&self, dna: &str) -> bool {
+        self.supports_with(dna, &mut ScreenScratch::default())
+    }
+
+    pub fn supports_with(&self, dna: &str, scratch: &mut ScreenScratch) -> bool {
         if dna.len() < 30 {
             return false;
         }
-        let mut aa = Vec::with_capacity(dna.len() / 3);
+        let ScreenScratch {
+            aa,
+            reverse,
+            profile,
+            translate,
+            lookup,
+        } = scratch;
         let mut scan = |strand: &[u8]| {
             (0..3).any(|frame| {
+                let start = profile.then(std::time::Instant::now);
                 aa.clear();
                 aa.extend(
                     strand[frame..]
@@ -132,15 +204,63 @@ impl<'a> ProteinScreen<'a> {
                         .iter()
                         .map(|codon| fast_codon(codon)),
                 );
-                self.protein_supported(&aa)
+                if let Some(start) = start {
+                    *translate += start.elapsed();
+                }
+                let start = profile.then(std::time::Instant::now);
+                let hit = self.protein_supported(aa);
+                if let Some(start) = start {
+                    *lookup += start.elapsed();
+                }
+                hit
             })
         };
-        scan(dna.as_bytes()) || scan(reverse_complement(dna).as_bytes())
+        if scan(dna.as_bytes()) {
+            return true;
+        }
+        reverse.clear();
+        reverse.extend(dna.bytes().rev().map(|b| super::complement(b) as u8));
+        scan(reverse)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_and_wide_triplets_keep_occurrence_order() {
+        let mut index = ProteinScreen::new(["AAAA", "CG", "AAA", "ZZZ"].into_iter());
+        let expected = [(0, 0), (0, 1), (2, 0)];
+        assert_eq!(index.matches(b"AAA").collect::<Vec<_>>(), expected);
+        let Seeds::Compact(entries) = index.seeds else {
+            panic!("unexpected wide index")
+        };
+        index.seeds = Seeds::Wide(
+            entries
+                .into_iter()
+                .map(|(id, pos)| (id as usize, pos as usize))
+                .collect(),
+        );
+        assert_eq!(index.matches(b"AAA").collect::<Vec<_>>(), expected);
+        assert_eq!(index.matches(b"ZZZ").collect::<Vec<_>>(), [(3, 0)]);
+        assert_eq!(index.matches(b"XXX").count(), 0);
+    }
+
+    #[test]
+    fn scratch_preserves_results_across_strands_and_lengths() {
+        let index = ProteinScreen::new(["MALWQRSNDE"].into_iter());
+        let mut buffer = ScreenScratch::new(true);
+        let hit = "ATGGCTCTGTGGCAGCGTTCTAATGATGAA";
+        for seq in [
+            reverse_complement(hit),
+            "C".repeat(512),
+            hit.into(),
+            "A".into(),
+            "N".repeat(64),
+        ] {
+            assert_eq!(index.supports_with(&seq, &mut buffer), index.supports(&seq));
+        }
+    }
+
     #[test]
     fn indexed_screen_matches_exhaustive_windows() {
         let proteins = [

@@ -87,7 +87,7 @@ TipSeek moves private GFF3 and raw alignment directories as units and checks ind
 
 ### Linux binary package
 
-Install miniprot 0.18-r281 separately. If the package includes Batch V3 or V2, TipSeek finds `optional/tipseek-miniprot-batch` relative to the packaged `cli/bin/gene_workflow` executable. Keep these directories together. Without a compatible helper, TipSeek calls miniprot individually.
+Install miniprot 0.18-r281 separately. If the package includes Batch V4, V3 or V2, TipSeek finds `optional/tipseek-miniprot-batch` relative to the packaged `cli/bin/gene_workflow` executable. Keep these directories together. Without a compatible helper, TipSeek calls miniprot individually.
 
 ### Source builds
 
@@ -102,7 +102,11 @@ export TIPSEEK_MINIPROT_BATCH="$PWD/target/release/tipseek-miniprot-batch"
 
 Use `cli/tipseek` in the Exon command above with the same executable supplied via `--gene-miniprot`. The builder downloads and verifies the pinned v0.18 source. Pass `--archive /path/to/v0.18.tar.gz` to build offline. Include the accompanying `LICENSE.miniprot` when distributing the helper.
 
-Building from this source tree produces Batch V3. Each family worker sends up to 128 candidates per batch via standard input. The helper assigns compact IDs to the protein panel’s seed keys and reuses storage for both strands. It rebuilds the target index and ranks hits independently for each candidate, restarting GFF3 numbering each time. TipSeek checks the complete response before parsing individual records. Compatible V2 and explicitly selected V1 helpers retain the 64-candidate limit. The worker budget and `-p` are unchanged. Padded joins and shadow validation retain individual calls. Failed or incomplete batches retry individually. Command records and stderr can differ between modes.
+The source build produces Batch V4. Each worker screens candidates before grouping accepted sequences in their original order within one family. V4 and V3 accept up to 128 targets per batch. V2 and explicitly selected V1 helpers accept up to 64. For sparse targets V4 uses an inverted index to identify proteins sharing a seed. It keeps every query seed occurrence and position. Mapping, ranking and GFF3 numbering remain independent for each target. The worker validates the complete response and restores the original candidate order, including rejected records.
+
+The family queue and `-p` budget are unchanged. Workers read candidate and reference files directly and use assembly flags parsed once per sample. Keep inputs unchanged during annotation. Padded joins and shadow validation retain individual calls. Failed or incomplete batches retry individually. Command records and stderr can differ.
+
+Set `TIPSEEK_EXON_PROFILE=1` for candidate, accepted target, batch and fallback counts under `EXON_COUNT`. Under `EXON_PROFILE`, `wall.*` measures elapsed seconds and `worker.*` and `helper.*` accumulate seconds across concurrent tasks. Screening includes translation and matching. Batch wait time includes helper execution. These nested times cannot be added together. Only V4 reports internal helper times.
 
 Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching. An explicit path takes precedence and can also select a compatible V1 file-based helper. An invalid override selects individual calls. Use `unset TIPSEEK_MINIPROT_BATCH` to restore automatic discovery.
 

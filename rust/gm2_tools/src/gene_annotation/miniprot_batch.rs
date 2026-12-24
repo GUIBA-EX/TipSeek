@@ -13,7 +13,8 @@ pub(super) struct Config {
 #[derive(Clone, Debug)]
 pub(super) struct Helper {
     path: PathBuf,
-    stream: bool,
+    pub(super) stream: bool,
+    v4: bool,
     pub(super) limit: usize,
 }
 
@@ -51,18 +52,27 @@ fn discover(
         .filter(|o| o.status.success())
         .map(|o| o.stdout.as_slice())
     {
+        Some(b"tipseek-batch-v4 0.18-r281\n") => Some(Helper {
+            path,
+            v4: true,
+            stream: true,
+            limit: V3_LIMIT,
+        }),
         Some(b"tipseek-batch-v3 0.18-r281\n") => Some(Helper {
             path,
+            v4: false,
             stream: true,
             limit: V3_LIMIT,
         }),
         Some(b"tipseek-batch-v2 0.18-r281\n") => Some(Helper {
             path,
+            v4: false,
             stream: true,
             limit: LEGACY_LIMIT,
         }),
         Some(b"tipseek-batch-v1 0.18-r281\n") if explicit => Some(Helper {
             path,
+            v4: false,
             stream: false,
             limit: LEGACY_LIMIT,
         }),
@@ -137,14 +147,22 @@ pub(super) fn run(
     };
     let mut command = Command::new(&helper.path);
     command.arg(max_intron.to_string()).arg(&path).arg(proteins);
+    let profile = helper.v4 && stage_profile::enabled();
+    if profile {
+        command.arg("--profile");
+    }
+    stage_profile::BATCHES.add(1);
     let result = if helper.stream {
         // V2/V3 consume all input before emitting output. Close stdin even on
         // failure and always reap the child before attempting stock miniprot.
+        let spawn = stage_profile::SPAWN.start();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        drop(spawn);
+        let _wait = stage_profile::IPC.start();
         let written = write_targets(&mut child.stdin.take().unwrap());
         let output = child.wait_with_output()?;
         written?;
@@ -183,7 +201,31 @@ pub(super) fn run(
     } else {
         &result.stdout
     };
+    let _timer = stage_profile::SPLIT.start();
+    let (data, stats) = if profile {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid helper profile");
+        let (body, line) = std::str::from_utf8(data)
+            .map_err(|_| invalid())?
+            .rsplit_once("##tipseek-profile ")
+            .ok_or_else(invalid)?;
+        let fields = line
+            .strip_suffix('\n')
+            .ok_or_else(invalid)?
+            .split(' ')
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid())?;
+        (
+            body.as_bytes(),
+            Some(fields.try_into().map_err(|_| invalid())?),
+        )
+    } else {
+        (data, None)
+    };
     let ranges = split(data, targets)?;
+    if let Some(stats) = stats {
+        stage_profile::helper_stats(stats);
+    }
     let shared = std::sync::Arc::new(result.stdout);
     Ok(ranges
         .into_iter()
@@ -219,6 +261,10 @@ mod tests {
         };
         let pick = |setting| discover("0.18-r281", setting, Some(&exe));
         assert!(pick(None).is_none());
+        install("v4", "exit 1");
+        let current = pick(None).unwrap();
+        assert!(current.v4 && current.stream);
+        assert_eq!(current.limit, 128);
         install("v2", "exit 1");
         assert_eq!(pick(None).unwrap().limit, LEGACY_LIMIT);
         install(

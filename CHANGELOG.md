@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.15 — Lower memory use in Exon annotation
+
+- Batch V4 groups up to 128 accepted targets per family after protein screening. An inverted index identifies queries with shared seeds on sparse targets. Each target retains independent scoring, ranking and GFF3 numbering.
+- Exon workers share assembly flags parsed once per sample, read candidate and reference files directly, and create temporary directories on demand. The protein screen uses contiguous triplet storage and reusable translation buffers.
+- Set `TIPSEEK_EXON_PROFILE=1` to inspect screening, batch calls, fallback counts and V4 helper timings.
+- Worker allocation, biological thresholds, output formats and CLI defaults are unchanged. V3, V2 and explicit V1 helpers remain compatible. Failed or incomplete batches retry individually. Set `TIPSEEK_MINIPROT_BATCH=off` to disable batching.
+
 ## v1.7.14 — Faster Gene and Exon assembly
 
 - Assembler P1 streams edges directly into the graph and uses 64-bit rolling windows through k = 32. Larger k values use 128-bit windows.
