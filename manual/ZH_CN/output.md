@@ -10,6 +10,18 @@
 
 **workflow_profile.tsv** 仅在启用 `--workflow-profile` 时生成，用于记录时间与 I/O，不改变分析。**cleanup_manifest.tsv** 记录可清理和已完成的清理动作；可先用 `--cleanup-dry-run` 检查计划。
 
+<a id="performance"></a>
+
+### 性能报告
+
+在 UCE 提取、Gene、Exon 或独立 SCO 重建时加上 `--workflow-profile`，成功后可在输出目录的 `performance/` 查看以下报告。
+
+- `stages.tsv` 列出流程耗时和组件计时，单位为秒。多个工作线程的累计时间会重叠，不能相加当作总耗时。
+- `memory.tsv` 分列单进程最高 RSS 与每 200 ms 采样的进程树 RSS 峰值，单位为 KiB。后者可能漏掉短峰或重复统计共享页。
+- `storage.tsv` 按一级目录和文件汇总文件数、逻辑字节数和已分配字节数。统计时跳过符号链接和 `performance/`，不含随后写出的报告，也不代表临时空间峰值。
+- `cache.tsv` 列出组件提供的缓存计数。有查询时报告命中比例，开启统计不会启用持久缓存。
+- `summary.json` 汇总资源用量，适用时给出每秒处理的 Exon 候选数或每秒写出的 SCO 文件数。
+
 ## 单样本目录
 
 输入样本表中的每个样本都会在输出目录下生成一个同名文件夹。

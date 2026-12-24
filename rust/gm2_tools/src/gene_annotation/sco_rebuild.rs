@@ -24,10 +24,12 @@ pub(super) enum Mode {
     P3c,
     P3d,
 }
+#[path = "replay_ids.rs"]
+mod replay_ids;
 struct Input {
     sample: String,
     fasta: Option<PathBuf>,
-    ids: Vec<(String, String, usize)>,
+    ids: replay_ids::Ids,
 }
 struct Job {
     family: String,
@@ -96,48 +98,7 @@ pub(super) fn recover_with_reads(
         ));
     }
     let in_place = out.exists();
-    type CachedIds = BTreeMap<(String, String), Vec<(String, String, usize)>>;
-    let mut ids: CachedIds = BTreeMap::new();
-    let mut reader = csv::ReaderBuilder::new()
-        .delimiter(b'\t')
-        .from_path(annotation.join("manifest/id_map.tsv"))?;
-    for record in reader.records() {
-        let r = record?;
-        ids.entry((r[0].to_owned(), r[1].to_owned()))
-            .or_default()
-            .push((
-                r[2].to_owned(),
-                r[3].to_owned(),
-                r[4].parse()
-                    .map_err(|_| invalid("invalid cached candidate length"))?,
-            ));
-    }
-    let mut excluded = BTreeSet::new();
-    let states = annotation.join("manifest/candidate_manifest.tsv");
-    if states.is_file() {
-        let mut reader = csv::ReaderBuilder::new()
-            .delimiter(b'\t')
-            .from_path(states)?;
-        let header = reader.headers()?.clone();
-        let state = header
-            .iter()
-            .position(|x| x == "state")
-            .ok_or_else(|| invalid("cached manifest lacks state"))?;
-        for record in reader.records() {
-            let r = record?;
-            if matches!(
-                r.get(state),
-                Some(
-                    "protein_screen_rejected"
-                        | "miniprot_failed"
-                        | "exonerate_failed"
-                        | "exonerate_rs_failed"
-                )
-            ) {
-                excluded.insert((r[0].to_owned(), r[1].to_owned(), r[2].to_owned()));
-            }
-        }
-    }
+    let mut ids = replay_ids::load(&annotation)?;
     let mut panel = BTreeMap::new();
     if let Some(root) = reads.panel {
         for path in sorted_directory_paths(root)? {
@@ -195,7 +156,7 @@ pub(super) fn recover_with_reads(
             jobs.entry(family.clone()).or_default().push(Input {
                 sample: sample.clone(),
                 fasta: None,
-                ids: Vec::new(),
+                ids: replay_ids::Ids::default(),
             });
         }
     }
@@ -365,7 +326,7 @@ pub(super) fn recover_with_reads(
                             let mut cached =
                                 tsa::Alignments::open(&annotation, &sample.sample, &job.family)?;
                             let mut rejected = 0;
-                            for (internal, candidate, length) in &sample.ids {
+                            for (internal, candidate, length, excluded) in sample.ids.iter() {
                                 // Derived padded contigs have no original observed DNA.
                                 let Some(sequence) = dna.get(candidate) else {
                                     if internal.starts_with("TSKPAD") {
@@ -375,27 +336,23 @@ pub(super) fn recover_with_reads(
                                         "original cached candidate missing from DNA input",
                                     ));
                                 };
-                                if excluded.contains(&(
-                                    sample.sample.clone(),
-                                    job.family.clone(),
-                                    candidate.clone(),
-                                )) {
+                                if excluded {
                                     skipped += 1;
                                     continue;
                                 }
-                                if sequence.len() != *length {
+                                if sequence.len() != length {
                                     return Err(invalid("cached DNA length mismatch"));
                                 }
                                 let (backend, raw) = cached.take(&annotation, internal)?;
                                 raw_count += 1;
                                 let report = backend.parse(&raw, internal, sequence, &proteins)?;
                                 for mut raw in report.models {
-                                    if raw.candidate_id != *internal {
+                                    if raw.candidate_id != internal {
                                         return Err(invalid(
                                             "cached alignment targets unknown candidate",
                                         ));
                                     }
-                                    raw.candidate_id = candidate.clone();
+                                    raw.candidate_id = candidate.to_owned();
                                     match build_gene_model(
                                         &raw,
                                         sequence,
@@ -432,15 +389,10 @@ pub(super) fn recover_with_reads(
                             let allowed: BTreeSet<_> = sample
                                 .ids
                                 .iter()
-                                .filter(|(internal, id, _)| {
-                                    !internal.starts_with("TSKPAD")
-                                        && !excluded.contains(&(
-                                            sample.sample.clone(),
-                                            job.family.clone(),
-                                            id.clone(),
-                                        ))
+                                .filter(|(internal, _, _, excluded)| {
+                                    !internal.starts_with("TSKPAD") && !excluded
                                 })
-                                .map(|(_, id, _)| id.as_str())
+                                .map(|(_, id, _, _)| id)
                                 .collect();
                             dna.retain(|id, _| allowed.contains(id.as_str()));
                             sample_dna.push(dna);

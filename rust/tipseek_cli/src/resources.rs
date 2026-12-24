@@ -267,7 +267,14 @@ impl Monitor {
         }
     }
 
-    pub fn finish(self, opt: &Options, samples: &[Sample], ok: bool) -> Result<(), String> {
+    pub fn report(self, root: &Path, ok: bool) -> Result<(), String> {
+        self.stop(root, ok).map(|_| ())
+    }
+    fn stop(
+        self,
+        root: &Path,
+        ok: bool,
+    ) -> Result<(Usage, Option<u64>, std::time::Duration), String> {
         let _ = self.stop.send(());
         let tree = self
             .thread
@@ -276,6 +283,19 @@ impl Monitor {
         let final_usage = process_usage();
         let elapsed = self.start.elapsed();
         let cpu = final_usage.cpu_us.saturating_sub(self.baseline.cpu_us);
+        let usage = Usage {
+            wall_ms: elapsed.as_millis(),
+            cpu_us: cpu,
+            peak_kib: final_usage.peak_kib,
+        };
+        if ok {
+            performance::publish(root, usage.wall_ms, cpu, usage.peak_kib, tree, INTERVAL)?;
+        }
+        Ok((usage, tree, elapsed))
+    }
+    pub fn finish(self, opt: &Options, samples: &[Sample], ok: bool) -> Result<(), String> {
+        let (final_usage, tree, elapsed) = self.stop(Path::new(&opt.output), ok)?;
+        let cpu = final_usage.cpu_us;
         let cores = cpu as f64 / elapsed.as_micros().max(1) as f64;
         let root = Path::new(&opt.output);
         let plan = opt.checkpoint.as_ref().unwrap();

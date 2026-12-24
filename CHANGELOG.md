@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.8.1 — Lower SCO memory use and fewer temporary Exon files
+
+- Standard and Sensitive replay store candidate IDs together by sample and family. They index names only where a rejection needs to be checked. Existing Exon runs can be reused without conversion.
+- Parallel Exon annotation groups 21 temporary tables into one stream per worker and merges them in the original family order. Tables larger than 1 MiB fall back to individual files.
+- Add `--workflow-profile` to Gene, Exon, UCE extraction or SCO replay to write stage timings, memory, storage, cache counters and a summary under `performance/`. Existing profile outputs remain available.
+- Worker allocation, biological criteria and output formats are unchanged. Individual annotation files and TSA remain supported, along with GM2, TSR and paired FASTQ read evidence.
+
 ## v1.8.0 — Workflow commands and layered help
 
 - Start a workflow with `gene`, `exon`, `uce`, `profile` or `its2`. The `uce` shortcut stops after extraction. The original `--assembly-mode uce` workflow still includes combining loci and building a tree.

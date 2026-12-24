@@ -154,11 +154,13 @@ fn guide(topic: &str) -> Option<&'static str> {
         "gene" => {
             "-f SAMPLES -r FAMILIES -o DIR
   Recover candidates with filter, refilter and assembly, then classify families.
+  --workflow-profile   Write timing, resource and storage reports under performance/
   -kf 31  -s 4    --read-storage gm2|tsr (default gm2, TSR needs paired reads)"
         }
         "exon" => {
             "-f SAMPLES -r FAMILIES -o DIR
   Recover gene candidates and annotate against translated nucleotide references.
+  --workflow-profile   Write timing, resource and cache reports under performance/
   --proteins DIR     Override matching families with .faa files
   --backend NAME     miniprot (default) or exonerate-rs
   --flank BP         Flanking bases (default 0)
@@ -452,6 +454,7 @@ fn render_help(out: &mut impl Write, topic: &str, all: bool) -> io::Result<()> {
             out,
             "Usage: tipseek sco --run DIR -o NEW_DIR [-p auto|INT] [--mode standard|sensitive]
   Replay a completed Exon run in Standard mode by default.
+  --workflow-profile    Write performance reports
   --sensitive    Shortcut for --mode sensitive. Requires --panel DIR and --library TSV
   Use a fresh output directory outside the original run.
 More options: tipseek sco --help-all"

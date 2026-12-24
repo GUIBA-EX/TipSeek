@@ -22,6 +22,20 @@ def run(*args, fail=False, env=None):
     return proc.stderr if fail else proc.stdout
 
 
+def check_profile(folder):
+    profile = folder / "performance"
+    assert {p.name for p in profile.iterdir()} == {
+        "stages.tsv", "storage.tsv", "cache.tsv", "memory.tsv", "summary.json"}
+    summary = json.loads((profile / "summary.json").read_text())
+    assert summary["max_process_rss_kib"] > 0
+    assert summary["tree_sample_interval_ms"] == 200
+    storage = (profile / "storage.tsv").read_text().splitlines()[1:]
+    for column, field in enumerate(("files", "logical_bytes", "allocated_bytes"), 1):
+        assert summary[field] == sum(int(row.split("\t")[column]) for row in storage)
+    assert "workflow\ttotal\t" in (profile / "stages.tsv").read_text()
+    return summary
+
+
 def check_restart(root, base_args, original):
     table = root / "sample table.tsv"
     row = table.read_text()
@@ -73,6 +87,7 @@ exec "$REAL_FILTER" "$@"
     assert fasta.stat().st_mtime_ns == timestamp
     assert (dest / "2_Second/results/test.fasta").read_bytes() == original
     report = json.loads((dest / "run_summary.json").read_text())
+    assert check_profile(dest)["cpu_us"] == report["cpu_us"]
     assert report["reused"] == 1 and report["success"]
     assert report["workers"] == report["max_jobs"] == 1
     assert 0 < report["filter_bank_mib"] <= 256
@@ -298,6 +313,11 @@ def check_sco(root):
         def files(folder):
             return {p.relative_to(folder):p.read_bytes() for p in folder.rglob("*") if p.is_file()}
         assert files(out) == files(legacy)
+        profiled = root / (mode + " profiled")
+        run(*base, "-o", profiled, *flags, "--workflow-profile")
+        check_profile(profiled)
+        assert "SCO_PROFILE\twall.total" in (profiled / "performance/stages.tsv").read_text()
+        assert {p: b for p, b in files(profiled).items() if p.parts[0] != "performance"} == files(out)
         if mode == "sensitive":
             shorthand = root / "sensitive shortcut"
             run(*base, "-o", shorthand, "--sensitive", "--panel", refs, "--library", table)

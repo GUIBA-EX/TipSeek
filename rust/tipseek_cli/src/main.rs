@@ -5,6 +5,7 @@
 mod checkpoint;
 mod integrity;
 mod interface;
+mod performance;
 mod profile_spans;
 mod rescue_qc;
 mod resources;
@@ -856,7 +857,9 @@ fn components() -> Result<PathBuf, String> {
 
 fn run(binary_dir: &Path, name: &str, args: &[String]) -> Result<(), String> {
     let program = binary_dir.join(name);
-    let status = resources::status(Command::new(&program).args(args))
+    let mut cmd = Command::new(&program);
+    cmd.args(args);
+    let status = performance::status(cmd, name)
         .map_err(|e| format!("Unable to run {}: {e}", program.display()))?;
     if status.success() {
         Ok(())
@@ -2251,6 +2254,8 @@ fn record_profile_named(
     result: &Result<(), String>,
 ) {
     let Some(profile) = profile else { return };
+    let wall_ms = started.elapsed().as_millis();
+    let output_bytes = performance::completed_size(stage, output);
     profile
         .rows
         .lock()
@@ -2259,9 +2264,9 @@ fn record_profile_named(
             sample: sample.into(),
             round: 0,
             stage: stage.into(),
-            wall_ms: started.elapsed().as_millis(),
+            wall_ms,
             input_bytes,
-            output_bytes: profile_path_size(output),
+            output_bytes,
             status: if result.is_ok() { "ok" } else { "failed" },
         });
 }
@@ -2300,7 +2305,7 @@ where
     if profile.is_none() {
         return action();
     }
-    let input_bytes = profile_path_size(input);
+    let input_bytes = performance::input_size(input);
     let started = Instant::now();
     let result = action();
     record_profile_named(
@@ -2987,7 +2992,8 @@ fn execute_gene(
         )?;
     }
     if opt.commands.iter().any(|c| c == "gene") {
-        let classify_input_bytes = profile_path_size(&sample_dir.join("contigs_all"));
+        let classify_input_bytes =
+            profile.map_or(0, |_| profile_path_size(&sample_dir.join("contigs_all")));
         let started = Instant::now();
         let mut classify_args = vec![
             "classify".into(),
@@ -6556,7 +6562,12 @@ fn execute_with_status(mut opt: Options) -> Result<(), String> {
             ),
         )?;
     }
-    let monitor = (extraction && opt.workflow_profile).then(resources::Monitor::start);
+    let profiling = opt.workflow_profile
+        && (extraction || (!standalone && !resume && commands.iter().any(|s| s == "gene")));
+    if profiling {
+        performance::enable();
+    }
+    let monitor = profiling.then(resources::Monitor::start);
     let plan = opt.checkpoint.clone();
     let mut result = (|| {
         if let Some(plan) = &plan {
@@ -6571,7 +6582,11 @@ fn execute_with_status(mut opt: Options) -> Result<(), String> {
         Ok(())
     })();
     if let Some(monitor) = monitor {
-        let report = monitor.finish(&opt, &paired, result.is_ok());
+        let report = if extraction {
+            monitor.finish(&opt, &paired, result.is_ok())
+        } else {
+            monitor.report(&output, result.is_ok())
+        };
         result = result.and(report);
     }
     if result.is_ok() && publish && !standalone {
@@ -7483,14 +7498,27 @@ fn execute_native(mut opt: Options) -> Result<(), String> {
             || execute_population(&shared, &bins),
         ));
     }
-    profile_try!(run_profiled_action(
-        profiler.as_ref(),
-        "__workflow__",
-        "cleanup",
-        Path::new(&shared.output),
-        Path::new(&shared.output),
-        || cleanup_native_intermediates(&shared, &samples),
-    ));
+    if shared.cleanup_intermediates {
+        profile_try!(run_profiled_action(
+            profiler.as_ref(),
+            "__workflow__",
+            "cleanup",
+            Path::new(&shared.output),
+            Path::new(&shared.output),
+            || cleanup_native_intermediates(&shared, &samples),
+        ));
+    } else if let Some(profile) = profiler.as_ref() {
+        // No directories were touched. Avoid two full output walks.
+        profile.rows.lock().unwrap().push(WorkflowProfileRow {
+            sample: "__workflow__".into(),
+            round: 0,
+            stage: "cleanup".into(),
+            wall_ms: 0,
+            input_bytes: 0,
+            output_bytes: 0,
+            status: "ok",
+        });
+    }
     if let Some(profile) = profiler.as_ref() {
         write_native_workflow_profile(
             Path::new(&shared.output),

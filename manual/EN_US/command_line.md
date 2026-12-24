@@ -147,7 +147,9 @@ The Linux package automatically enables [miniprot Batch V4](../../docs/exon_EN.m
 
 <a id="workflow-shortcuts"></a>
 
-### Workflow shortcuts in v1.8.0
+### Workflow shortcuts in v1.8.1
+
+Use `--workflow-profile` with `gene`, `exon`, `uce` or `sco` to [inspect timings, memory use, storage and cache activity](output.md#performance).
 
 Put the workflow name first. `tipseek --help` lists commands. `tipseek help exon` and `tipseek exon -h` show common options. Use `tipseek exon --help-all` for the module's advanced options or `tipseek --help-all` for the global index.
 
@@ -355,7 +357,7 @@ cli/tipseek stats \
 
 ## 7. Parameter reference
 
-The tables below list the main public options and current defaults. In v1.8.0, run `cli/tipseek --help-all` for the complete option index.
+The tables below list the main public options and current defaults. In v1.8.1, run `cli/tipseek --help-all` for the complete option index.
 
 ### 7.1 General input and parallelism
 

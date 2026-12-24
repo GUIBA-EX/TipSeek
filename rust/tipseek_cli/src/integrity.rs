@@ -71,7 +71,10 @@ fn inventory(root: &Path, assembled: bool, sample: bool) -> Result<String, Strin
             let path = entry.path();
             let kind = entry.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
-                if dir == root && entry.file_name() == ".tipseek" {
+                if dir == root
+                    && (entry.file_name() == ".tipseek"
+                        || (!sample && entry.file_name() == "performance"))
+                {
                     continue;
                 }
                 if assembled

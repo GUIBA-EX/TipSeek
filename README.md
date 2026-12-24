@@ -18,7 +18,7 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ## Choose a workflow
 
-Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common options and `cli/tipseek exon --help-all` for the full list. Existing commands and stage chains still work. See the [v1.8.0 command reference](manual/EN_US/command_line.md#workflow-shortcuts) for equivalent commands.
+Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common options and `cli/tipseek exon --help-all` for the full list. Existing commands and stage chains still work. See the [v1.8.1 command reference](manual/EN_US/command_line.md#workflow-shortcuts) for equivalent commands.
 
 | Goal | Command | Main output |
 | --- | --- | --- |
@@ -34,14 +34,14 @@ Run `cli/tipseek --help` to list workflows, `cli/tipseek help exon` for common o
 
 ### Linux x86_64
 
-The [v1.8.0 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.0) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and reuses v1.7.11 dictionaries.
+The [v1.8.1 binary package](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.1) requires glibc 2.39 or later, libgcc and zlib. Keep `cli/` and `optional/` together. The package includes ISA-L for gzip input. Set `TIPSEEK_DISABLE_ISAL=1` to use zlib-ng or system zlib. MainFilter automatically selects the supported CPU instructions and reuses v1.7.11 dictionaries.
 
-[Gene and Exon assembly](docs/assembler_EN.md#gene-assembly) builds the graph directly from rolling k-mers. v1.8.0 retains the same sample scheduling, storage defaults and biological thresholds.
+[Gene and Exon assembly](docs/assembler_EN.md#gene-assembly) builds the graph directly from rolling k-mers. v1.8.1 reduces temporary files during Exon annotation and memory use during SCO replay. Add `--workflow-profile` to [inspect timing and resource use](manual/EN_US/output.md#performance). Sample scheduling, storage defaults and biological thresholds remain unchanged.
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.0/TipSeek-v1.8.0-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.8.0-linux-x86_64.tar.gz
-cd TipSeek-v1.8.0-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.1/TipSeek-v1.8.1-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.8.1-linux-x86_64.tar.gz
+cd TipSeek-v1.8.1-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -50,7 +50,7 @@ cli/tipseek --version
 For a source build, install Git, Rust via rustup, a C/C++ compiler and the zlib development files. The workspace requires Rust 1.100.1 or later and pins 1.100.1 for reproducible builds. On Linux, install the optional ISA-L development headers before building to enable accelerated gzip input (Debian/Ubuntu package `libisal-dev`). When building a tagged release as shown below, rustup uses the toolchain pinned in that tag.
 
 ```bash
-git clone --branch v1.8.0 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.8.1 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -166,7 +166,7 @@ See the [command-line guide](manual/EN_US/command_line.md), [output reference](m
 
 Cite the version you used. GitHub’s **Cite this repository** menu reads the [software citation](CITATION.cff).
 
-> TipSeek contributors (2026). *TipSeek* (v1.8.0) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.0).
+> TipSeek contributors (2026). *TipSeek* (v1.8.1) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.1).
 
 ## Acknowledgements and license
 

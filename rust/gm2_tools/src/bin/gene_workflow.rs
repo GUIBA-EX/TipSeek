@@ -33,6 +33,8 @@ mod replay_guard;
 mod sco_rebuild;
 #[path = "../gene_annotation/stage_profile.rs"]
 mod stage_profile;
+#[path = "../gene_annotation/table_shards.rs"]
+mod table_shards;
 #[path = "../gene_annotation/tsa.rs"]
 mod tsa;
 
@@ -1680,7 +1682,7 @@ fn annotate(
 
 #[allow(clippy::too_many_arguments)]
 fn annotate_with_reads(
-    job: Option<&family_scheduler::Job>,
+    task: Option<(&family_scheduler::Job, &mut table_shards::Spool)>,
     input: PathBuf,
     nucleotide_references: PathBuf,
     external_proteins: Option<PathBuf>,
@@ -1697,6 +1699,11 @@ fn annotate_with_reads(
     sco_reference: Option<String>,
     compact: bool,
 ) -> io::Result<()> {
+    let (job, spool) = match task {
+        Some((job, writer)) => (Some(job), Some(writer)),
+        None => (None, None),
+    };
+    let table = |path| table_shards::create(path, spool.is_some());
     let workers = threads
         .parse::<usize>()
         .ok()
@@ -1814,53 +1821,44 @@ fn annotate_with_reads(
             fs::create_dir_all(directory)?;
         }
     }
-    fs::write(
-        manifest_dir.join("execution.tsv"),
-        format!("candidate_workers\tthreads_per_candidate\n{workers}\t1\n"),
-    )?;
-    let mut candidate_manifest =
-        BufWriter::new(File::create(manifest_dir.join("candidate_manifest.tsv"))?);
-    let mut gene_models = BufWriter::new(File::create(models_dir.join("gene_models.tsv"))?);
-    let mut gene_segments = BufWriter::new(File::create(models_dir.join("gene_segments.tsv"))?);
-    let mut sco_manifest = BufWriter::new(File::create(manifest_dir.join("sco_recovery.tsv"))?);
+    if job.is_none() {
+        fs::write(
+            manifest_dir.join("execution.tsv"),
+            format!("candidate_workers\tthreads_per_candidate\n{workers}\t1\n"),
+        )?;
+    }
+    let mut candidate_manifest = table(manifest_dir.join("candidate_manifest.tsv"))?;
+    let mut gene_models = table(models_dir.join("gene_models.tsv"))?;
+    let mut gene_segments = table(models_dir.join("gene_segments.tsv"))?;
+    let mut sco_manifest = table(manifest_dir.join("sco_recovery.tsv"))?;
     writeln!(sco_manifest, "{}", sco_rebuild::header())?;
-    let mut projection_manifest =
-        BufWriter::new(File::create(manifest_dir.join("reference_projection.tsv"))?);
+    let mut projection_manifest = table(manifest_dir.join("reference_projection.tsv"))?;
     writeln!(projection_manifest, "sample\tfamily_id\tprotein_reference\tsource_reference\tstatus\talignment_cost\tmapped_residues\tsource_residues")?;
-    let mut recovered_exons =
-        BufWriter::new(File::create(manifest_dir.join("exon_candidates.tsv"))?);
+    let mut recovered_exons = table(manifest_dir.join("exon_candidates.tsv"))?;
     writeln!(recovered_exons, "sample\tfamily_id\texon_candidate\tcandidate\tstart_0\tend_0\tstrand\tlength_nt\tunique_mapped_reads\tmapped_read_covered_nt\treads_available")?;
-    let mut exon_sources = BufWriter::new(File::create(
-        manifest_dir.join("exon_candidate_sources.tsv"),
-    )?);
+    let mut exon_sources = table(manifest_dir.join("exon_candidate_sources.tsv"))?;
     writeln!(exon_sources, "sample\tfamily_id\texon_candidate\tmodel\tprotein_reference\texon_index\tfive_prime_boundary\tthree_prime_boundary\tmodel_state\tmodel_selected\tqc_flags")?;
-    let mut id_map = BufWriter::new(File::create(manifest_dir.join("id_map.tsv"))?);
-    let mut warnings = BufWriter::new(File::create(manifest_dir.join("annotation_warnings.tsv"))?);
-    let mut fragments = BufWriter::new(File::create(manifest_dir.join("fragment_groups.tsv"))?);
-    let mut read_manifest = BufWriter::new(File::create(
-        manifest_dir.join("fragment_read_support.tsv"),
-    )?);
+    let mut id_map = table(manifest_dir.join("id_map.tsv"))?;
+    let mut warnings = table(manifest_dir.join("annotation_warnings.tsv"))?;
+    let mut fragments = table(manifest_dir.join("fragment_groups.tsv"))?;
+    let mut read_manifest = table(manifest_dir.join("fragment_read_support.tsv"))?;
     writeln!(read_manifest, "sample\tfamily_id\tchain\tleft_candidate\tright_candidate\tconcordant_pairs\tdiscordant_pairs\torientation_conflicts\tstatus")?;
-    let mut join_sources = BufWriter::new(File::create(manifest_dir.join("join_sources.tsv"))?);
+    let mut join_sources = table(manifest_dir.join("join_sources.tsv"))?;
     writeln!(join_sources, "sample\tfamily_id\tcandidate\tstrand\tretained_start_0\tretained_end_0\toriented_anchor_start_0\toriented_anchor_end_0")?;
-    let mut read_summary = BufWriter::new(File::create(manifest_dir.join("read_audit.tsv"))?);
+    let mut read_summary = table(manifest_dir.join("read_audit.tsv"))?;
     writeln!(read_summary, "sample\tfamily_id\tavailable\ttotal_pairs\tunique_mapped_pairs\tdistinct_cross_contig_pairs\tinputs")?;
-    let mut completion = BufWriter::new(File::create(manifest_dir.join("completion_audit.tsv"))?);
-    let mut graph_audit = BufWriter::new(File::create(manifest_dir.join("chain_graph_audit.tsv"))?);
+    let mut completion = table(manifest_dir.join("completion_audit.tsv"))?;
+    let mut graph_audit = table(manifest_dir.join("chain_graph_audit.tsv"))?;
     writeln!(graph_audit, "sample\tfamily_id\tprotein_reference\teligible_sources\tordered_edges\tcompatible_edges\tcoding_overlap_conflicts\tcoding_coordinate_map_missing\tother_rejected_edges\tread_vetoed_edges")?;
     writeln!(completion, "sample\tfamily_id\tprotein_reference\tprotein_length_aa\tspan_union_upper_bound_aa\tbest_chain_covered_aa\tpreselection_complete_models\tblockers")?;
-    let mut scaffold_manifest =
-        BufWriter::new(File::create(manifest_dir.join("fragment_scaffolds.tsv"))?);
+    let mut scaffold_manifest = table(manifest_dir.join("fragment_scaffolds.tsv"))?;
     writeln!(scaffold_manifest, "sample\tfamily_id\tprotein_reference\tpart\tcandidate\tstrand\tsource_start_0\tsource_end_0\tquery_start_aa\tquery_end_aa\tscaffold_start_0\tscaffold_end_0\tpadding_before_nt\tstatus")?;
-    let mut chain_manifest =
-        BufWriter::new(File::create(manifest_dir.join("fragment_chains.tsv"))?);
+    let mut chain_manifest = table(manifest_dir.join("fragment_chains.tsv"))?;
     writeln!(chain_manifest, "sample\tfamily_id\tchain\tprotein_reference\tmembers\tcontigs\tcovered_aa\tcoding_gap_aa\toverlap_trim_nt\tstatus\tphysical_linkage\tquery_length_aa\tquery_start_aa\tquery_end_aa")?;
-    let mut padded_audit = BufWriter::new(File::create(manifest_dir.join("padded_models.tsv"))?);
+    let mut padded_audit = table(manifest_dir.join("padded_models.tsv"))?;
     writeln!(padded_audit, "sample\tfamily_id\tbackend\tmodel\tprotein_reference\tquery_start_aa\tquery_end_aa\tstate\tselected\teligible_for_resolve\tqc_flags\trejection_reasons")?;
-    let mut provenance = BufWriter::new(File::create(manifest_dir.join("command_provenance.tsv"))?);
-    let mut reference_translations = BufWriter::new(File::create(
-        manifest_dir.join("reference_translation.tsv"),
-    )?);
+    let mut provenance = table(manifest_dir.join("command_provenance.tsv"))?;
+    let mut reference_translations = table(manifest_dir.join("reference_translation.tsv"))?;
     let mut shadow = shadow_executable
         .map(|exe| gm2_tools::gene_annotation::shadow::ShadowAudit::new(exe, &out))
         .transpose()?;
@@ -1893,15 +1891,18 @@ fn annotate_with_reads(
     )?;
     reference_translations.flush()?;
     let mut reference_stops = BTreeSet::new();
-    let mut translations = csv::ReaderBuilder::new()
-        .delimiter(b'\t')
-        .from_path(manifest_dir.join("reference_translation.tsv"))?;
+    let mut translations = csv::ReaderBuilder::new().delimiter(b'\t').from_reader(
+        reference_translations
+            .get_ref()
+            .reader(&manifest_dir.join("reference_translation.tsv"))?,
+    );
     for row in translations.records() {
         let row = row?;
         if row.get(11) == Some("1") && row.get(13) == Some("1") {
             reference_stops.insert((row[0].to_owned(), row[2].to_owned()));
         }
     }
+    drop(translations);
     writeln!(candidate_manifest, "{}", manifest_header())?;
     writeln!(gene_models, "{}", manifest_header())?;
     writeln!(gene_segments, "sample\tfamily_id\tcandidate\tmodel\tsegment_index\tkind\ttarget_start\ttarget_end\tstrand\tphase\tlength\tdonor\tacceptor\tsplice_class\tobserved")?;
@@ -3108,34 +3109,40 @@ fn annotate_with_reads(
             }
         }
     }
-    let mut multi = BufWriter::new(File::create(
-        manifest_dir.join("long_multiple_candidates.tsv"),
-    )?);
+    let mut multi = table(manifest_dir.join("long_multiple_candidates.tsv"))?;
     writeln!(multi, "sample\tfamily_id\tresolve_eligible_models")?;
     for ((sample, family), count) in eligible_counts {
         if count > 1 {
             writeln!(multi, "{sample}\t{family}\t{count}")?;
         }
     }
-    candidate_manifest.flush()?;
-    gene_models.flush()?;
-    gene_segments.flush()?;
-    id_map.flush()?;
-    warnings.flush()?;
-    fragments.flush()?;
-    provenance.flush()?;
-    multi.flush()?;
-    padded_audit.flush()?;
-    chain_manifest.flush()?;
-    scaffold_manifest.flush()?;
-    read_manifest.flush()?;
-    join_sources.flush()?;
-    read_summary.flush()?;
-    completion.flush()?;
-    sco_manifest.flush()?;
-    drop(sco_manifest);
-    projection_manifest.flush()?;
-    drop(projection_manifest);
+    table_shards::finish(
+        &out,
+        spool,
+        [
+            candidate_manifest,
+            gene_models,
+            gene_segments,
+            sco_manifest,
+            projection_manifest,
+            recovered_exons,
+            exon_sources,
+            id_map,
+            warnings,
+            fragments,
+            read_manifest,
+            join_sources,
+            read_summary,
+            completion,
+            graph_audit,
+            scaffold_manifest,
+            chain_manifest,
+            padded_audit,
+            provenance,
+            reference_translations,
+            multi,
+        ],
+    )?;
     if multi_sample {
         sco_rebuild::recover(
             &out,

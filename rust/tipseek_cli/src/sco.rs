@@ -5,6 +5,7 @@ use std::path::Path;
 
 pub(super) const HELP: &str = "Usage: tipseek sco --run DIR -o NEW_DIR [--mode standard|sensitive] [-p INT|auto]
 
+--workflow-profile writes stage timings, memory, storage and cache metrics under performance/.
 Standard (default) reads TSR, GM2 or paired FASTQ from DIR/<sample>/filtered_pe.
 Use --sensitive as a shortcut for --mode sensitive. Do not specify both.
 Sensitive also checks other protein references and scans each full paired library.
@@ -20,13 +21,21 @@ Examples:
   tipseek sco --run exon_output -o result_sensitive --mode sensitive --panel refs --library pairs.tsv
 Use a fresh output directory outside the original run. Results are in sco/ and manifest/.";
 
-fn arguments(args: &[String]) -> Result<Vec<String>, String> {
+fn arguments(args: &[String]) -> Result<(Vec<String>, bool), String> {
+    let mut profiling = false;
     let mut options = BTreeMap::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let (key, inline) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        if arg == "--workflow-profile" {
+            if profiling {
+                return Err("duplicate SCO option --workflow-profile".into());
+            }
+            profiling = true;
+            continue;
+        }
         if arg == "--sensitive" {
             if options.insert("--mode", "sensitive").is_some() {
                 return Err("duplicate SCO mode. Use --sensitive or --mode, once".into());
@@ -102,12 +111,22 @@ fn arguments(args: &[String]) -> Result<Vec<String>, String> {
             result.extend([forward.into(), value.to_string()]);
         }
     }
-    Ok(result)
+    Ok((result, profiling))
 }
 
 pub(super) fn execute(args: &[String]) -> Result<(), String> {
-    let forwarded = arguments(args)?;
-    run(&components()?, "gene_workflow", &forwarded)
+    let (forwarded, profiling) = arguments(args)?;
+    let bins = components()?;
+    let monitor = profiling.then(|| {
+        super::performance::enable();
+        super::resources::Monitor::start()
+    });
+    let result = run(&bins, "gene_workflow", &forwarded);
+    if let Some(monitor) = monitor {
+        let output = super::value(&forwarded, &["--out"], "")?;
+        monitor.report(Path::new(&output), result.is_ok())?;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -121,6 +140,16 @@ mod tests {
                 .map(str::to_string)
                 .collect::<Vec<_>>(),
         )
+        .map(|(forwarded, _)| forwarded)
+    }
+    #[test]
+    fn profile_is_a_dispatcher_flag() {
+        assert_eq!(
+            presets(&["--workflow-profile"]).unwrap(),
+            presets(&[]).unwrap()
+        );
+        assert!(presets(&["--panel", "--workflow-profile", "refs"]).is_err());
+        assert!(presets(&["--workflow-profile", "--workflow-profile"]).is_err());
     }
     #[test]
     fn standard_is_default_and_infers_inputs() {

@@ -92,7 +92,7 @@ impl Table {
         })
     }
 
-    fn append(&mut self, path: &Path, header: &str, mut reader: BufReader<File>) -> io::Result<()> {
+    fn append(&mut self, path: &Path, header: &str, mut reader: impl BufRead) -> io::Result<()> {
         if self.header != header {
             return Err(io::Error::other(format!(
                 "inconsistent worker table header: {}",
@@ -122,7 +122,15 @@ struct Merger {
 
 impl Merger {
     fn table(&mut self, path: &Path, destination: &Path, rel: &Path) -> io::Result<()> {
-        let mut reader = BufReader::new(File::open(path)?);
+        self.append_table(BufReader::new(File::open(path)?), destination, rel)
+    }
+
+    fn append_table(
+        &mut self,
+        mut reader: impl BufRead,
+        destination: &Path,
+        rel: &Path,
+    ) -> io::Result<()> {
         let mut header = String::new();
         reader.read_line(&mut header)?;
         if matches!(
@@ -250,21 +258,31 @@ pub(super) fn annotate(
     }
     drop(prep);
     let workers_time = stage_profile::ANNOTATE.start();
+    let count_workers = workers.min(jobs.len());
+    let spool_path = |i| temporary.join(format!("tables-{i}.bin"));
+    let owners: Vec<_> = (0..jobs.len())
+        .map(|_| AtomicUsize::new(usize::MAX))
+        .collect();
     let next = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
     let completed = AtomicUsize::new(0);
     let remaining = Arc::new(AtomicUsize::new(jobs.len()));
     std::thread::scope(|scope| -> io::Result<()> {
-        let handles: Vec<_> = (0..workers.min(jobs.len()))
-            .map(|_| {
-                scope.spawn(|| -> io::Result<()> {
+        let handles: Vec<_> = (0..count_workers)
+            .map(|worker| {
+                let (next, stopped, owners, remaining, completed) =
+                    (&next, &stopped, &owners, &remaining, &completed);
+                let path = spool_path(worker);
+                let jobs = &jobs;
+                scope.spawn(move || -> io::Result<()> {
+                    let mut spool = BufWriter::with_capacity(65536, File::create_new(path)?);
                     while !stopped.load(Ordering::Relaxed) {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(job) = jobs.get(index) else { break };
                         FAMILY_BUDGET
                             .with(|slot| *slot.borrow_mut() = Some((workers, remaining.clone())));
                         let result = annotate_with_reads(
-                            Some(job),
+                            Some((job, &mut spool)),
                             input.to_path_buf(),
                             references.to_path_buf(),
                             proteins.map(Path::to_path_buf),
@@ -289,13 +307,14 @@ pub(super) fn annotate(
                                 job.sample, job.family
                             )));
                         }
+                        owners[index].store(worker, Ordering::Relaxed);
                         let count = completed.fetch_add(1, Ordering::Relaxed) + 1;
                         remaining.fetch_sub(1, Ordering::Relaxed);
                         if count.is_multiple_of(100) || count == jobs.len() {
                             eprintln!("SCO annotation completed {count}/{}", jobs.len());
                         }
                     }
-                    Ok(())
+                    spool.flush()
                 })
             })
             .collect();
@@ -327,8 +346,24 @@ pub(super) fn annotate(
         fs::create_dir_all(out.join(dir))?;
     }
     let mut merger = Merger::default();
-    for job in &jobs {
+    fs::create_dir_all(out.join("models"))?;
+    fs::create_dir_all(out.join("manifest"))?;
+    let mut readers = (0..count_workers)
+        .map(|i| File::open(spool_path(i)).map(BufReader::new))
+        .collect::<io::Result<Vec<_>>>()?;
+    for (job, owner) in jobs.iter().zip(owners) {
+        let file = readers
+            .get_mut(owner.into_inner())
+            .ok_or_else(|| io::Error::other("incomplete annotation job"))?;
+        table_shards::replay(file, |rel, data| {
+            merger.append_table(data, &out.join(rel), rel)
+        })?;
         merger.merge_tree(&job.output, out, Path::new(""))?;
+    }
+    for mut reader in readers {
+        if !reader.fill_buf()?.is_empty() {
+            return Err(io::Error::other("extra annotation spool data"));
+        }
     }
     merger.finish()?;
     drop(merge_time);
