@@ -17,6 +17,7 @@ This document describes the main TipSeek output paths. Workflow-specific audit c
 Add `--workflow-profile` to UCE extraction, Gene, Exon or standalone SCO recovery to write these reports under `performance/` after a successful run.
 
 - `stages.tsv` lists workflow and component times in seconds. Worker times can overlap and should not be added to wall time.
+- Gene and Exon runs using a compact dictionary also report [index timings and cumulative process RSS](../../docs/filter_EN.md#mainfilter-index) in `mainfilter.tsv`.
 - `memory.tsv` separates maximum process RSS from the peak summed process-tree RSS sampled every 200 ms, both in KiB. Sampling can miss short peaks or count shared pages more than once.
 - `storage.tsv` lists file counts, logical bytes and allocated bytes by top-level entry. The snapshot excludes symlinks, `performance/` and reports written later. It does not measure peak scratch space.
 - `cache.tsv` lists available cache counters and the hit fraction when lookups occurred. Profiling does not enable persistent caches.

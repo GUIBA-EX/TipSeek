@@ -18,7 +18,7 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ## 选择工作流
 
-运行 `cli/tipseek --help` 查看工作流，`cli/tipseek help exon` 查看常用参数，`cli/tipseek exon --help-all` 查看完整选项。v1.8.1 保留原有命令和阶段组合，详见[新旧命令对照](manual/ZH_CN/command_line.md#workflow-shortcuts)。
+运行 `cli/tipseek --help` 查看工作流，`cli/tipseek help exon` 查看常用参数，`cli/tipseek exon --help-all` 查看完整选项。v1.8.2 保留原有命令和阶段组合，详见[新旧命令对照](manual/ZH_CN/command_line.md#workflow-shortcuts)。
 
 | 研究目的 | 命令或参数 | 主要输出 |
 | --- | --- | --- |
@@ -34,14 +34,14 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ### Linux x86_64 预编译版
 
-[v1.8.1 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.1) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/` 与 `optional/` 的相对位置。预编译包内含 ISA-L，设置 `TIPSEEK_DISABLE_ISAL=1` 可切换到 zlib-ng 或系统 zlib。MainFilter 自动选择处理器支持的指令集，可复用 v1.7.11 的字典。
+[v1.8.2 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2) 需要 glibc 2.39 或更高版本、libgcc 和 zlib。请保留 `cli/` 与 `optional/` 的相对位置。预编译包内含 ISA-L，设置 `TIPSEEK_DISABLE_ISAL=1` 可切换到 zlib-ng 或系统 zlib。MainFilter 自动选择处理器支持的指令集，可复用已有的 v7 字典。
 
-[Gene 和 Exon 组装](docs/assembler_ZH.md#gene-组装)直接用滚动生成的 k-mer 建图。v1.8.1 减少了 Exon 注释的临时文件和 SCO 重建的内存占用。加上 `--workflow-profile` 可[查看耗时和资源用量](manual/ZH_CN/output.md#performance)。本版沿用原有的样本调度方式、存储格式默认值和生物学判定阈值。
+[MainFilter V4](docs/filter_ZH.md#mainfilter-index) 降低了 Gene 和 Exon 首次建立参考索引时的峰值内存。加上 `--workflow-profile` 可[查看索引各阶段耗时和内存用量](manual/ZH_CN/output.md#performance)。[Gene 和 Exon 组装](docs/assembler_ZH.md#gene-组装)、样本调度和生物学判定阈值保持不变。
 
 ```bash
-curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.1/TipSeek-v1.8.1-linux-x86_64.tar.gz
-tar -xzf TipSeek-v1.8.1-linux-x86_64.tar.gz
-cd TipSeek-v1.8.1-linux-x86_64
+curl -fLO https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.2/TipSeek-v1.8.2-linux-x86_64.tar.gz
+tar -xzf TipSeek-v1.8.2-linux-x86_64.tar.gz
+cd TipSeek-v1.8.2-linux-x86_64
 cli/tipseek --version
 ```
 
@@ -50,7 +50,7 @@ cli/tipseek --version
 安装 Git、C/C++ 编译器和 zlib 开发包，并通过 rustup 安装 Rust。工作区要求 Rust 1.100.1 或更新版本，默认固定使用 1.100.1。Linux 上可在构建前安装 ISA-L 开发包（Debian/Ubuntu 使用 `libisal-dev`），启用 gzip 加速。按下例编译已发布版本时，rustup 会使用对应标签指定的工具链。
 
 ```bash
-git clone --branch v1.8.1 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
+git clone --branch v1.8.2 --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
 cargo run --locked -p xtask -- build
 cli/tipseek --version
@@ -166,7 +166,7 @@ cli/tipseek mito -f samples.tsv -r mitochondrial_reference.gb -o mito_out
 
 请引用实际使用的版本。可通过 GitHub 的 **Cite this repository** 菜单获取[软件引用信息](CITATION.cff)。
 
-> TipSeek contributors (2026). *TipSeek* (v1.8.1) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.1).
+> TipSeek contributors (2026). *TipSeek* (v1.8.2) [Software]. [GitHub](https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2).
 
 ## 致谢与许可
 

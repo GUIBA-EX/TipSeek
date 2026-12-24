@@ -73,6 +73,26 @@ MainFilter、UCE 和 SCO Sensitive 整库招募共用 gzip 读取器。Linux 本
 
 扫描步长不改变参考 k-mer 字典本身，只改变 reads 的探测位置。共享缓存目录应只由使用相同参考与 `-kf` 的任务共用。
 
+<a id="mainfilter-index"></a>
+
+### MainFilter 索引构建和分阶段统计
+
+MainFilter 将置换后的 k-mer 分入 4,096 个分片。去掉分片编号已经表示的高位后，如果其余位和参考 ID 合计不超过 48 位，每条临时记录占 6 字节。各分片依次复用同一个排序缓冲区。更宽的记录仍使用原有的 64 位或 128 位表示。桶目录每 6 个桶一组生成，编码后的数据分块暂存，待记录和多重命中列表写完后顺序写出。v7 文件布局和查询规则保持不变。
+
+在 `gene` 或 `exon` 命令中加上 `--workflow-profile` 可查看 `performance/mainfilter.tsv`。单独运行 `MainFilterNew` 时，设置 `TIPSEEK_MAINFILTER_PROFILE=1` 会将相同的分阶段指标写入标准错误流。默认关闭统计。
+
+| 阶段 | 统计内容 |
+|---|---|
+| `collect` | 读取参考、计算参考标识、收集 k-mer 与参考 ID |
+| `sort_dedup` | 分片内排序和去重 |
+| `layout` | 统计多重命中列表长度并选择目录布局 |
+| `encode_with_buckets` | 编码记录和多重命中列表，同时生成桶目录项 |
+| `directory_write` | 写出目录、文件尾和完整性校验值 |
+| `load` | 映射并验证新建索引 |
+| `reuse_check_load` | 检查已有索引及参考输入，加载有效索引 |
+
+Linux 和 macOS 的 `process_peak_so_far_kib` 表示进程启动至该阶段末的累计最高 RSS，单位为 KiB，可能来自此前阶段。其他平台显示 `NA`。索引统计不含读段过滤。如果旧索引失效，报告会同时出现复用检查和重新建库。
+
 ## Refilter 与可选计时
 
 Gene 和 Exon 流程中，Refilter 在首次写出读段时同步累计保留的碱基数。深度和大小均未超限时，直接将文件移至 `filtered/`，移动失败时回退到复制。超限家族沿用原有的动态调 k 和抽样规则。默认 UCE 流程不经过此阶段。

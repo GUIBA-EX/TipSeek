@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.8.2 — Lower peak memory during MainFilter index construction
+
+- MainFilter V4 stores temporary k-mer and reference ID pairs in six bytes when the shard prefix leaves at most 48 bits. Wider pairs keep the 64-bit or 128-bit representation.
+- Shards reuse a sorting buffer. The builder encodes the bucket directory in small groups and writes it in v7 order after the records and multi-hit lists.
+- Gene and Exon runs with `--workflow-profile` report index stage times and cumulative peak process RSS in `performance/mainfilter.tsv`. Direct `MainFilterNew` calls support `TIPSEEK_MAINFILTER_PROFILE=1`.
+- Existing v7 dictionaries remain compatible in both directions. Longer k-mers keep their previous format. Worker allocation, read pairing, biological criteria and storage defaults remain unchanged.
+
 ## v1.8.1 — Lower SCO memory use and fewer temporary Exon files
 
 - Standard and Sensitive replay store candidate IDs together by sample and family. They index names only where a rejection needs to be checked. Existing Exon runs can be reused without conversion.

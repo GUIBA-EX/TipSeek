@@ -4,8 +4,8 @@ type: software
 title: TipSeek
 authors:
   - name: TipSeek contributors
-version: "1.8.1"
+version: "1.8.2"
 date-released: "2026-12-24"
 repository-code: "https://github.com/GUIBA-EX/TipSeek"
-url: "https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.1"
+url: "https://github.com/GUIBA-EX/TipSeek/releases/tag/v1.8.2"
 license: GPL-3.0-or-later

@@ -404,14 +404,18 @@ pub(super) fn build(
     let temp = PathBuf::from(temp);
     let file = File::create_new(&temp).map_err(|e| e.to_string())?;
     let result = (|| {
-        // A 21-mer and its reference ID usually fit together in one word.
         let id_bits = (usize::BITS - (names.len() - 1).leading_zeros()) as usize;
-        let hash = if 2 * k + id_bits <= 64 {
+        let bits = 2 * k + id_bits;
+        let hash = if bits <= SHARD_BITS + 48 {
+            encode::<Packed>(file, k, paths, &names, id_bits)?
+        } else if bits <= 64 {
             encode::<u64>(file, k, paths, &names, id_bits)?
         } else {
             encode::<u128>(file, k, paths, &names, id_bits)?
         };
+        let profile = Profile::start();
         let index = load(&temp, k, &hash, names)?;
+        profile.end("load");
         fs::rename(&temp, path).map_err(|e| e.to_string())?;
         Ok(index)
     })();
@@ -421,22 +425,152 @@ pub(super) fn build(
     result
 }
 
-fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
+// The shard number supplies the high bits of the permuted key. Only
+// temporary records use this representation. V7 records retain all bits.
+trait Pair: Copy {
+    fn pack(pair: u128) -> Self;
+    fn unpack(self) -> u128;
+    fn sort_unique(shard: &mut Vec<Self>, scratch: &mut Vec<u64>);
+}
+
+#[derive(Clone, Copy)]
+struct Packed([u8; 6]);
+
+impl Pair for Packed {
+    #[inline]
+    fn pack(pair: u128) -> Self {
+        Self((pair as u64).to_le_bytes()[..6].try_into().unwrap())
+    }
+    #[inline]
+    fn unpack(self) -> u128 {
+        let mut b = [0u8; 8];
+        b[..6].copy_from_slice(&self.0);
+        u64::from_le_bytes(b) as u128
+    }
+    fn sort_unique(shard: &mut Vec<Self>, scratch: &mut Vec<u64>) {
+        scratch.clear();
+        scratch.extend(shard.iter().map(|p| p.unpack() as u64));
+        scratch.sort_unstable();
+        scratch.dedup();
+        shard.truncate(scratch.len());
+        for (p, v) in shard.iter_mut().zip(scratch.iter()) {
+            *p = Self::pack(*v as u128);
+        }
+    }
+}
+
+impl<T: Copy + Ord + Into<u128> + TryFrom<u128>> Pair for T {
+    fn pack(pair: u128) -> Self {
+        T::try_from(pair).ok().expect("checked key and ID widths")
+    }
+    fn unpack(self) -> u128 {
+        self.into()
+    }
+    fn sort_unique(shard: &mut Vec<Self>, _: &mut Vec<u64>) {
+        shard.sort_unstable();
+        shard.dedup();
+    }
+}
+
+// Bucket groups can cross shard boundaries. Encode them in order in small
+// blocks as the shards are consumed, without full lengths/signatures arrays.
+// The file requires all directory bytes to follow the multi-hit words.
+struct Directory {
+    wide: bool,
+    blocks: Vec<Vec<u8>>,
+    lengths: [u32; GROUP],
+    signatures: [u64; GROUP],
+    start: usize,
+    offset: u32,
+}
+
+impl Directory {
+    fn new(wide: bool) -> Self {
+        Self {
+            wide,
+            blocks: Vec::new(),
+            lengths: [0; GROUP],
+            signatures: [0; GROUP],
+            start: 0,
+            offset: 0,
+        }
+    }
+
+    #[inline]
+    fn add(&mut self, bucket: usize, key: u64) {
+        while bucket >= self.start + GROUP {
+            self.flush_group(GROUP);
+        }
+        self.lengths[bucket - self.start] += 1;
+        self.signatures[bucket - self.start] |= signature(key);
+    }
+
+    fn flush_group(&mut self, n: usize) {
+        const BLOCK: usize = 64 * 1024;
+        if self
+            .blocks
+            .last()
+            .is_none_or(|b| b.len() + GROUP * WIDE_STRIDE > BLOCK)
+        {
+            self.blocks.push(Vec::with_capacity(BLOCK));
+        }
+        let buf = self.blocks.last_mut().unwrap();
+        if self.wide {
+            for i in 0..n {
+                buf.extend_from_slice(&self.offset.to_le_bytes());
+                buf.extend_from_slice(&self.signatures[i].to_le_bytes());
+                self.offset += self.lengths[i];
+            }
+        } else {
+            let mut line = [0u8; 64];
+            line[..4].copy_from_slice(&self.offset.to_le_bytes());
+            let mut used = 0;
+            for i in 0..n {
+                used += self.lengths[i];
+                debug_assert!(used <= 255);
+                line[5 + i] = used as u8;
+                let pos = SIG_BASE + i * 8;
+                line[pos..pos + 8].copy_from_slice(&self.signatures[i].to_le_bytes());
+            }
+            self.offset += used;
+            buf.extend_from_slice(&line);
+        }
+        self.lengths.fill(0);
+        self.signatures.fill(0);
+        self.start += n;
+    }
+
+    fn write(mut self, out: &mut impl Write, buckets: usize, count: u32) -> io::Result<()> {
+        while self.start < buckets {
+            self.flush_group((buckets - self.start).min(GROUP));
+        }
+        debug_assert_eq!(self.offset, count);
+        for block in self.blocks {
+            out.write_all(&block)?;
+        }
+        if self.wide {
+            write_u32(out, count)?;
+            write_u64(out, 0)?;
+        }
+        Ok(())
+    }
+}
+
+fn encode<T: Pair>(
     file: File,
     k: usize,
     paths: &[PathBuf],
     names: &[String],
     id_bits: usize,
 ) -> AppResult<[u8; 32]> {
-    // Partition first so that sorts stay cache-local. Release each shard as
-    // soon as its sorted records have been streamed to the temporary file.
+    let profile = Profile::start();
+    let local_bits = 2 * k - SHARD_BITS;
     let mut shards = vec![Vec::<T>::new(); 1 << SHARD_BITS];
     let hash = visit_sequences(paths, names, true, |id, sequence| {
         short_kmers(sequence, k, |key| {
             let key = permute(key, k);
             let pair = ((key as u128) << id_bits) | id as u128;
-            let shard = &mut shards[(key >> (2 * k - SHARD_BITS)) as usize];
-            shard.push(T::try_from(pair).ok().expect("checked key and ID widths"));
+            shards[(key >> local_bits) as usize].push(T::pack(pair));
         });
     })?
     .unwrap();
@@ -446,25 +580,45 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
         return Err(TOO_LARGE.into());
     }
     let shift = 2 * k - bits;
-    // Size the packed values using actual list words, not the number
-    // of raw reference windows. No offset is truncated on large panels.
-    let mut words = 0usize;
+    profile.end("collect");
+    let profile = Profile::start();
+    let mut scratch = Vec::new();
     for shard in &mut shards {
-        shard.sort_unstable();
-        shard.dedup();
-        for group in shard.chunk_by(|a, b| ((*a).into() >> id_bits) == ((*b).into() >> id_bits)) {
+        T::sort_unique(shard, &mut scratch);
+    }
+    drop(scratch);
+    profile.end("sort_dedup");
+    let profile = Profile::start();
+    // Select the V7 directory layout and record width before emitting any
+    // records. Distinct keys, not raw windows, determine group occupancy.
+    let mut words = 0usize;
+    let (mut last, mut used, mut wide) = (0, 0usize, false);
+    for (i, shard) in shards.iter().enumerate() {
+        let prefix = (i as u64) << local_bits;
+        for group in shard.chunk_by(|a, b| (a.unpack() >> id_bits) == (b.unpack() >> id_bits)) {
             if group.len() > 1 {
                 words += group.len() + 1;
+            }
+            if !wide {
+                let key = prefix | (group[0].unpack() >> id_bits) as u64;
+                let line = (key >> shift) as usize / GROUP;
+                if line != last {
+                    used = 0;
+                    last = line;
+                }
+                used += 1;
+                wide = used > 255;
             }
         }
     }
     if words > u32::MAX as usize {
         return Err(TOO_LARGE.into());
     }
+    profile.end("layout");
+    let profile = Profile::start();
     let width = record_width(shift, names.len(), words);
     let mask = (1u64 << shift) - 1;
-    let mut lengths = vec![0u32; 1 << bits];
-    let mut signatures = vec![0u64; 1 << bits];
+    let mut directory = Directory::new(wide);
     let mut hits = Vec::<u32>::with_capacity(words);
     let mut count = 0_u32;
     let mut out = BufWriter::with_capacity(1024 * 1024, Writer(file, Sha256::new()));
@@ -475,31 +629,31 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
         write_u16(&mut out, FLAG_CANONICAL_KMERS)?;
         write_u32(&mut out, k as u32)?;
         out.write_all(&hash)?;
-        for shard in shards {
+        for (i, shard) in shards.into_iter().enumerate() {
+            let prefix = (i as u64) << local_bits;
             let mut rest = &shard[..];
             while let Some(first) = rest.first() {
-                let key = ((*first).into() >> id_bits) as u64;
+                let local = (first.unpack() >> id_bits) as u64;
+                let key = prefix | local;
                 let mut n = 1;
-                while n < rest.len() && (rest[n].into() >> id_bits) as u64 == key {
+                while n < rest.len() && (rest[n].unpack() >> id_bits) as u64 == local {
                     n += 1;
                 }
                 let value = if n == 1 {
-                    ((*first).into() & id_mask) as u32
+                    (first.unpack() & id_mask) as u32
                 } else {
                     if hits.len() >= MULTI as usize {
                         return Err(io::Error::other(TOO_LARGE));
                     }
                     let offset = hits.len() as u32;
                     hits.push(n as u32);
-                    hits.extend(rest[..n].iter().map(|&v| (v.into() & id_mask) as u32));
+                    hits.extend(rest[..n].iter().map(|v| (v.unpack() & id_mask) as u32));
                     MULTI | offset
                 };
                 count = count
                     .checked_add(1)
                     .ok_or_else(|| io::Error::other(TOO_LARGE))?;
-                let bucket = (key >> shift) as usize;
-                lengths[bucket] += 1;
-                signatures[bucket] |= signature(key);
+                directory.add((key >> shift) as usize, key);
                 if width == 12 {
                     write_u64(&mut out, key)?;
                     write_u32(&mut out, value)?;
@@ -516,40 +670,16 @@ fn encode<T: Ord + Copy + Into<u128> + TryFrom<u128>>(
         }
         let end = HEADER + count as usize * width + words as usize * 4;
         out.write_all(&[0; 64][..end.next_multiple_of(64) - end])?;
-        let mut offset = 0u32;
-        let wide = lengths
-            .chunks(GROUP)
-            .any(|g| g.iter().sum::<u32>() > u8::MAX as u32);
-        if wide {
-            for (length, sig) in lengths.into_iter().zip(signatures) {
-                write_u32(&mut out, offset)?;
-                write_u64(&mut out, sig)?;
-                offset += length;
-            }
-            // The sentinel supplies the last bucket's end.
-            write_u32(&mut out, offset)?;
-            write_u64(&mut out, 0)?;
-        } else {
-            for (lens, sigs) in lengths.chunks(GROUP).zip(signatures.chunks(GROUP)) {
-                let mut line = [0u8; 64];
-                line[..4].copy_from_slice(&offset.to_le_bytes());
-                let mut used = 0;
-                for (i, (&length, &sig)) in lens.iter().zip(sigs).enumerate() {
-                    used += length;
-                    line[5 + i] = used as u8;
-                    let pos = SIG_BASE + i * 8;
-                    line[pos..pos + 8].copy_from_slice(&sig.to_le_bytes());
-                }
-                offset += used;
-                out.write_all(&line)?;
-            }
-        }
-        debug_assert_eq!(offset, count);
+        profile.end("encode_with_buckets");
+        let profile = Profile::start();
+        directory.write(&mut out, 1 << bits, count)?;
         write_u32(&mut out, count)?;
         write_u32(&mut out, words)?;
         write_u32(&mut out, bits as u32 | if wide { WIDE } else { 0 })?;
         let Writer(mut file, hasher) = out.into_inner().map_err(|e| e.into_error())?;
-        file.write_all(&hasher.finalize())
+        file.write_all(&hasher.finalize())?;
+        profile.end("directory_write");
+        Ok(())
     };
     write().map_err(|e| e.to_string())?;
     Ok(hash)
@@ -564,6 +694,95 @@ mod tests {
         fs::create_dir_all(dir.join("refs")).unwrap();
         let dict = dir.join("cache.dict");
         (dir, dict)
+    }
+
+    #[test]
+    fn packed_shards_preserve_v7_bytes_at_the_bit_limit() {
+        let (root, expected) = fixture("packed-width");
+        let refs = root.join("refs");
+        let mut seed = 31u64;
+        let dna: String = (0..48_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                b"ACGT"[(seed >> 62) as usize] as char
+            })
+            .collect();
+        for id in 0..4 {
+            fs::write(
+                refs.join(format!("{id}.fa")),
+                format!(">shared\n{dna}N{dna}\n"),
+            )
+            .unwrap();
+        }
+        let (paths, names) = reference_files(&refs).unwrap();
+        let actual = root.join("actual.dict");
+        // 29-mer + two ID bits - 12 shard bits leaves exactly 48.
+        // Also exercise partial prefixes, native u64 and u128 fallback.
+        for k in [16, 21, 29, 30, 31, 32] {
+            let hash =
+                encode::<u128>(File::create(&expected).unwrap(), k, &paths, &names, 2).unwrap();
+            let index = build(&actual, k, &paths, names.clone()).unwrap();
+            let baseline = load(&expected, k, &hash, names.clone()).unwrap();
+            assert_eq!(index.len(), baseline.len());
+            assert!(
+                fs::read(&actual).unwrap() == fs::read(&expected).unwrap(),
+                "k={k}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_blocks_preserve_empty_buckets_padding_and_wide_sentinel() {
+        let buckets = 1 << 15;
+        for wide in [false, true] {
+            let mut dir = Directory::new(wide);
+            let mut counts = vec![0u32; buckets];
+            let mut sigs = vec![0u64; buckets];
+            for (i, n) in [
+                (0, 1),
+                (5, 3),
+                (6, 2),
+                (6143, 1),
+                (6144, if wide { 256 } else { 4 }),
+                (buckets - 1, 7),
+            ] {
+                for v in 0..n {
+                    let key = (i * 500 + v) as u64;
+                    dir.add(i, key);
+                    counts[i] += 1;
+                    sigs[i] |= signature(key);
+                }
+            }
+            let total = counts.iter().sum();
+            let mut got = Vec::new();
+            dir.write(&mut got, buckets, total).unwrap();
+            let mut offset = 0u32;
+            let mut expected = Vec::new();
+            if wide {
+                for (count, sig) in counts.into_iter().zip(sigs).chain([(0, 0)]) {
+                    expected.extend_from_slice(&offset.to_le_bytes());
+                    expected.extend_from_slice(&sig.to_le_bytes());
+                    offset += count;
+                }
+            } else {
+                for (lens, sigs) in counts.chunks(GROUP).zip(sigs.chunks(GROUP)) {
+                    let mut line = [0; 64];
+                    line[..4].copy_from_slice(&offset.to_le_bytes());
+                    let mut used = 0u32;
+                    for (j, (&n, sig)) in lens.iter().zip(sigs).enumerate() {
+                        used += n;
+                        line[5 + j] = u8::try_from(used).unwrap();
+                        let pos = SIG_BASE + j * 8;
+                        line[pos..pos + 8].copy_from_slice(&sig.to_le_bytes());
+                    }
+                    expected.extend_from_slice(&line);
+                    offset += used;
+                }
+            }
+            assert_eq!(offset, total);
+            assert!(got == expected);
+        }
     }
 
     #[test]

@@ -73,6 +73,26 @@ For `-kf` values from 16 to 32, MainFilter maps a compact v7 dictionary read-onl
 
 The scan step does not alter the reference dictionary; it only changes which read positions are probed. Share a cache directory only among jobs using the same reference and `-kf`.
 
+<a id="mainfilter-index"></a>
+
+### MainFilter index construction and diagnostics
+
+MainFilter partitions permuted k-mers into 4,096 shards. If the remaining key bits and reference ID fit in 48 bits, each temporary entry uses six bytes. Sorting uses a shared scratch buffer, one shard at a time. Larger entries use the existing 64-bit or 128-bit representation. MainFilter builds the bucket directory in groups of six and buffers the encoded blocks until the records and hit lists have been written. The v7 file layout and lookup rules are unchanged.
+
+Add `--workflow-profile` to `gene` or `exon` for `performance/mainfilter.tsv`. When running `MainFilterNew` directly, set `TIPSEEK_MAINFILTER_PROFILE=1` to send the same stage metrics to standard error. Timing is off by default.
+
+| Stage | Measurement |
+|---|---|
+| `collect` | Read references, compute their identity and collect k-mer pairs |
+| `sort_dedup` | Sort and deduplicate pairs within each shard |
+| `layout` | Count multi-hit words and choose the directory layout |
+| `encode_with_buckets` | Encode records and hit lists while constructing bucket entries |
+| `directory_write` | Write the directory, footer and integrity digest |
+| `load` | Map and validate a newly built index |
+| `reuse_check_load` | Check an existing dictionary and its reference inputs, then load it if valid |
+
+`process_peak_so_far_kib` gives the process high-water RSS in KiB up to each boundary on Linux and macOS. It is cumulative and can include earlier stages. Other systems report `NA`. The index rows exclude read filtering. An invalid cache can produce both a reuse check and a fresh build.
+
 ## Refilter and optional timings
 
 For Gene and Exon, Refilter counts retained bases while writing the first pass. When depth and size are within limits, it moves the file to `filtered/` and falls back to copying if needed. High-depth or oversized families retain the adaptive k and subsampling rules. The default UCE workflow bypasses this stage.

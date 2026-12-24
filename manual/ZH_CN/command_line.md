@@ -147,9 +147,11 @@ Linux 预编译包会自动启用 [miniprot Batch V4](../../docs/exon_ZH.md#可�
 
 <a id="workflow-shortcuts"></a>
 
-### v1.8.1 工作流简写
+### v1.8.2 工作流简写
 
 在 `gene`、`exon`、`uce` 或 `sco` 命令中加上 `--workflow-profile`，可[查看耗时、内存、磁盘和缓存统计](output.md#performance)。
+
+对 Gene 和 Exon，[MainFilter V4](../../docs/filter_ZH.md#mainfilter-index) 会将建库或复用索引的统计写入 `performance/mainfilter.tsv`。若要跨输出目录复用字典，请在参考序列和 k-mer 长度相同的任务中使用 `--reuse-reference-cache --reference-cache-dir PATH`。
 
 工作流名称放在第一个参数的位置。`tipseek --help` 列出所有入口。`tipseek help exon` 和 `tipseek exon -h` 显示常用参数。`tipseek exon --help-all` 列出该模块的高级参数和原名，`tipseek --help-all` 列出全局索引。
 
@@ -357,7 +359,7 @@ cli/tipseek stats \
 
 ## 7. 参数参考
 
-以下列出主要公开参数及当前默认值。v1.8.1 可用 `cli/tipseek --help-all` 查看完整参数索引。
+以下列出主要公开参数及当前默认值。v1.8.2 可用 `cli/tipseek --help-all` 查看完整参数索引。
 
 ### 7.1 通用输入与并行
 

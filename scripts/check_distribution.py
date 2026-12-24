@@ -193,6 +193,20 @@ def check_inputs(root):
     for name in ("workflow_manifest.tsv", "workflow_outputs.tsv"):
         assert "sha256" not in (dest / name).read_text()
     assert hashlib.sha256(original).hexdigest() == EXPECTED
+    # The optional index report must cover both a fresh V7 build and reuse.
+    cache = root / "index cache"
+    for label, expected_stages in [
+        ("cold", ["collect", "sort_dedup", "layout", "encode_with_buckets", "directory_write", "load"]),
+        ("warm", ["reuse_check_load"]),
+    ]:
+        out = root / ("gene " + label)
+        run("gene", "-f", table, "-r", refs, "-o", out, "-p", "2", "-kf", "21",
+            "--reuse-reference-cache", "--reference-cache-dir", cache, "--workflow-profile")
+        rows = (out / "performance/mainfilter.tsv").read_text().splitlines()[1:]
+        parsed = [row.split("\t") for row in rows]
+        assert [row[1] for row in parsed] == expected_stages, parsed
+        assert all(row[0] == "1_Sample" and float(row[2]) >= 0
+                   and (row[3] == "NA" or int(row[3]) > 0) for row in parsed)
     shortcut = root / "uce shortcut"
     run("uce", "-f", table, "-r", refs, "-o", shortcut, "-p", "2")
     for relative in ["1_Sample/results/test.fasta", "sample_summary.tsv",

@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 #[derive(Default)]
 struct Stats {
     stages: String,
+    mainfilter: String,
     caches: String,
     frozen: BTreeMap<PathBuf, Storage>,
     candidates: Option<u64>,
@@ -19,13 +20,28 @@ pub(super) fn enable() {
     PROFILE.get_or_init(Default::default);
 }
 
-fn record(line: &[u8]) {
+fn record(line: &[u8], sample: &str) {
     let Ok(text) = std::str::from_utf8(line) else {
         return;
     };
     let mut fields = text.trim_end().split('\t');
     let Some(module) = fields.next() else { return };
     match module {
+        "mainfilter_profile" => {
+            if let (Some(stage), Some(seconds), Some(peak)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                if seconds.parse::<f64>().is_ok() && (peak == "NA" || peak.parse::<u64>().is_ok()) {
+                    let mut stats = PROFILE.get().unwrap().lock().unwrap();
+                    stats
+                        .stages
+                        .push_str(&format!("{module}\t{stage}\t{seconds}\n"));
+                    stats
+                        .mainfilter
+                        .push_str(&format!("{sample}\t{stage}\t{seconds}\t{peak}\n"));
+                }
+            }
+        }
         "EXON_PROFILE" | "SCO_PROFILE" | "refilter_profile" | "assembly_profile" => {
             if let (Some(stage), Some(seconds)) = (fields.next(), fields.next()) {
                 if let Ok(value) = seconds.parse::<f64>() {
@@ -77,6 +93,7 @@ fn record(line: &[u8]) {
 
 pub(super) fn status(mut cmd: Command, name: &str) -> io::Result<std::process::ExitStatus> {
     let flag = match name {
+        "MainFilterNew" => "TIPSEEK_MAINFILTER_PROFILE",
         "main_refilter_new" => "TIPSEEK_REFILTER_PROFILE",
         "main_assembler-original-rust" => "TIPSEEK_ASSEMBLER_PROFILE",
         "gene_workflow" => match cmd.get_args().next().and_then(|s| s.to_str()) {
@@ -89,6 +106,16 @@ pub(super) fn status(mut cmd: Command, name: &str) -> io::Result<std::process::E
     if PROFILE.get().is_none() {
         return resources::status(&mut cmd);
     }
+    let sample = if name == "MainFilterNew" {
+        let mut args = cmd.get_args();
+        args.find(|a| *a == "-o");
+        args.next()
+            .and_then(|p| Path::new(p).file_name())
+            .map(|s| manifest_value(s.to_string_lossy()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let (reader, writer) = io::pipe()?;
     cmd.env(flag, "1").stderr(writer);
     thread::scope(|scope| {
@@ -97,7 +124,7 @@ pub(super) fn status(mut cmd: Command, name: &str) -> io::Result<std::process::E
             let mut r = io::BufReader::new(reader);
             while r.read_until(b'\n', &mut buf)? != 0 {
                 let _ = io::stderr().write_all(&buf);
-                record(&buf);
+                record(&buf, &sample);
                 buf.clear();
             }
             Ok(())
@@ -237,6 +264,15 @@ pub(super) fn publish(
         }
     }
     checkpoint::atomic(&dir.join("stages.tsv"), &stages)?;
+    if !stats.mainfilter.is_empty() {
+        checkpoint::atomic(
+            &dir.join("mainfilter.tsv"),
+            &format!(
+                "output\tstage\tseconds\tprocess_peak_so_far_kib\n{}",
+                stats.mainfilter
+            ),
+        )?;
+    }
     checkpoint::atomic(
         &dir.join("cache.tsv"),
         &format!("source\tcounter\tvalue\n{}", stats.caches),

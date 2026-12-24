@@ -1882,6 +1882,45 @@ fn write_read_counts(output: &Path, names: &[String], counts: &[u64]) -> AppResu
     Ok(())
 }
 
+// Opt-in index phase wall time and process high-water RSS at each boundary.
+// getrusage reports a cumulative peak, not an isolated peak for each stage.
+struct Profile(Option<Instant>);
+impl Profile {
+    fn start() -> Self {
+        Self(
+            env::var_os("TIPSEEK_MAINFILTER_PROFILE")
+                .is_some_and(|s| s == "1")
+                .then(Instant::now),
+        )
+    }
+    fn end(&self, stage: &str) {
+        let Some(start) = self.0 else { return };
+        let seconds = start.elapsed().as_secs_f64();
+        let peak = Self::peak_kib().map_or_else(|| "NA".to_owned(), |n| n.to_string());
+        eprintln!("mainfilter_profile\t{stage}\t{seconds:.6}\t{peak}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn peak_kib() -> Option<i64> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: getrusage initializes the structure on a successful call.
+        let rss = unsafe {
+            if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+                return None;
+            }
+            usage.assume_init().ru_maxrss
+        };
+        #[cfg(target_os = "macos")]
+        let rss = rss / 1024;
+        Some(rss as _)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn peak_kib() -> Option<i64> {
+        None
+    }
+}
+
 fn prepare_index(args: &Args, logger: &mut Logger) -> AppResult<KmerIndex> {
     let Some(path) = &args.dictionary else {
         let (index, _) = build_index(&args.reference, args.kmer, false)?;
@@ -1894,6 +1933,7 @@ fn prepare_index(args: &Args, logger: &mut Logger) -> AppResult<KmerIndex> {
     let k = args.kmer;
     let (paths, names) = reference_files(&args.reference)?;
     if path.exists() {
+        let profile = Profile::start();
         let cached = probe_dictionary(path, k).and_then(|_| {
             let hash = visit_sequences(&paths, &names, true, |_, _| {})?.unwrap();
             if k <= 32 {
@@ -1902,6 +1942,7 @@ fn prepare_index(args: &Args, logger: &mut Logger) -> AppResult<KmerIndex> {
                 load_dictionary(path, k, &hash)
             }
         });
+        profile.end("reuse_check_load");
         match cached {
             Ok(index) => {
                 logger.log(&format!(

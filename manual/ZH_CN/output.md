@@ -17,6 +17,7 @@
 在 UCE 提取、Gene、Exon 或独立 SCO 重建时加上 `--workflow-profile`，成功后可在输出目录的 `performance/` 查看以下报告。
 
 - `stages.tsv` 列出流程耗时和组件计时，单位为秒。多个工作线程的累计时间会重叠，不能相加当作总耗时。
+- 使用紧凑字典的 Gene 和 Exon 任务还会在 `mainfilter.tsv` 中报告[索引分阶段耗时和进程累计峰值内存](../../docs/filter_ZH.md#mainfilter-index)。
 - `memory.tsv` 分列单进程最高 RSS 与每 200 ms 采样的进程树 RSS 峰值，单位为 KiB。后者可能漏掉短峰或重复统计共享页。
 - `storage.tsv` 按一级目录和文件汇总文件数、逻辑字节数和已分配字节数。统计时跳过符号链接和 `performance/`，不含随后写出的报告，也不代表临时空间峰值。
 - `cache.tsv` 列出组件提供的缓存计数。有查询时报告命中比例，开启统计不会启用持久缓存。
