@@ -330,6 +330,15 @@ def check_sco(root):
         profiled = root / (mode + " profiled")
         run(*base, "-o", profiled, *flags, "--workflow-profile")
         check_profile(profiled)
+        report = root / f"{mode} report.html"
+        run("report", "-i", profiled, "-o", report)
+        html = report.read_text()
+        for kind in ("sco", "time", "memory"):
+            assert f'data-kind="{kind}"' in html
+        assert f'data-mode="{mode.title()}"' in html
+        assert "<script src=" not in html and "@DATA@" not in html
+        run("report", "-i", profiled, "-o", report, fail=True)
+        assert report.read_text() == html
         assert "SCO_PROFILE\twall.total" in (profiled / "performance/stages.tsv").read_text()
         assert {p: b for p, b in files(profiled).items() if p.parts[0] != "performance"} == files(out)
         if mode == "sensitive":
@@ -355,7 +364,7 @@ def main():
     for command in ["filter", "refilter", "assemble", "gene", "exon", "uce", "mito",
                     "profile", "profiling", "its2", "population", "sco", "te", "rad",
                     "rad-probe", "rad-validate", "gene-resolve", "gene-tree", "stats",
-                    "consensus", "trim", "combine", "tree", "export-fastq", "export-annotation"]:
+                    "consensus", "trim", "combine", "tree", "report", "export-fastq", "export-annotation"]:
         brief = run(command, "--help")
         assert command in brief and brief == run("help", command)
         assert command in run(command, "--help-all")

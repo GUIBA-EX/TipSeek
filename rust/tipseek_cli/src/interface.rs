@@ -142,7 +142,7 @@ Workflows
   rad          Recover RAD loci
 
 Stages     filter refilter assemble stats consensus trim combine tree
-Tools      gene-resolve gene-tree rad-probe rad-validate export-fastq export-annotation
+Tools      report gene-resolve gene-tree rad-probe rad-validate export-fastq export-annotation
 
 Example    tipseek exon -f samples.tsv -r refs -o out -p auto
 Help       tipseek help COMMAND | tipseek COMMAND --help | tipseek COMMAND --help-all
@@ -446,7 +446,12 @@ fn render_help(out: &mut impl Write, topic: &str, all: bool) -> io::Result<()> {
                         writeln!(out, "  {topic} {short} {metavar}  ({original})")?;
                     }
                 }
-                writeln!(out, "\n{}\n{FASTQ_USAGE}\n{ANNOTATION_USAGE}", sco::HELP)?;
+                writeln!(
+                    out,
+                    "\n{}\n{FASTQ_USAGE}\n{ANNOTATION_USAGE}\n{}",
+                    sco::HELP,
+                    super::report::HELP
+                )?;
             }
         }
         "sco" if all => writeln!(out, "{}", sco::HELP)?,
@@ -459,6 +464,7 @@ fn render_help(out: &mut impl Write, topic: &str, all: bool) -> io::Result<()> {
   Use a fresh output directory outside the original run.
 More options: tipseek sco --help-all"
         )?,
+        "report" => writeln!(out, "{}", super::report::HELP)?,
         "export-fastq" => writeln!(out, "{FASTQ_USAGE}")?,
         "export-annotation" => writeln!(out, "{ANNOTATION_USAGE}")?,
         _ => {

@@ -2,7 +2,7 @@
 
 [中文](../zh/index.md) · [TipSeek](../../README.md)
 
-[Installation](installation.md) · [Examples](../../examples/README.md) · [Troubleshooting](troubleshooting.md)
+[Installation](installation.md) · [Examples](../../examples/README.md) · [Troubleshooting](troubleshooting.md) · [Offline HTML report](report.md)
 
 | Command | Task | Example |
 |---|---|---|

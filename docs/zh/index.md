@@ -2,7 +2,7 @@
 
 [English](../en/index.md) · [TipSeek](../../README_ZH.md)
 
-[安装与依赖](installation.md) · [运行示例](../../examples/README.md#zh) · [常见问题](troubleshooting.md)
+[安装与依赖](installation.md) · [运行示例](../../examples/README.md#zh) · [常见问题](troubleshooting.md) · [离线 HTML 报告](report.md)
 
 | 命令 | 任务 | 示例 |
 |---|---|---|

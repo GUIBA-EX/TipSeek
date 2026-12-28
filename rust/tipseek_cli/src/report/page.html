@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>TipSeek Report</title>
+<style>@STYLE@</style>
+<body data-mode="@MODE@">
+@DATA@
+<noscript>Open this offline report in a browser with JavaScript enabled.</noscript>
+<header><div class="wrap row">
+
+<b>TipSeek</b><span class="divider"></span><span class="dim">Report</span>
+<div class="spacer"></div>
+<button id="theme" aria-label="Switch color scheme" title="Switch color scheme"></button>
+<button id="print">Print / PDF</button>
+</div></header>
+<main class="wrap">
+<div class="row heading"><div><div id="project"></div><h1 id="title"></h1></div><nav id="nav" aria-label="Report sections"></nav></div>
+<section class="hero">
+
+<div id="lead"></div><div id="metrics"></div>
+</section>
+<div class="panels">
+<section><h2 id="chartTitle"></h2><p id="chartNote"></p><div id="chart"></div></section>
+<section><h2 id="breakTitle"></h2><p id="breakNote"></p><div id="bars"></div></section>
+</div>
+<div id="explore"></div>
+<section class="records">
+<div class="row"><h2>Records</h2><span class="dim" id="count" aria-live="polite"></span><div class="spacer"></div><input type="search" id="search" aria-label="Search records" placeholder="Search records"></div>
+<div class="scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<div class="row page"><small id="source"></small><div class="spacer"></div><button id="prev" aria-label="Previous page">‹</button><small id="page"></small><button id="next" aria-label="Next page">›</button></div>
+</section>
+<footer>TipSeek @VERSION@ · Offline report · Overview uses all records. Matrix filters are independent. Print includes the current table page.</footer>
+</main><script>@MATRIX@
+@SCRIPT@</script></body></html>

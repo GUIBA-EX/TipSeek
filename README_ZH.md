@@ -18,7 +18,7 @@ TipSeek 可从浅层基因组测序（genome skimming）或靶向捕获数据中
 
 ## 安装
 
-[下载 v1.8.4 Linux x86_64 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.4/TipSeek-v1.8.4-linux-x86_64.tar.gz)，解压后保留 `cli/` 和 `optional/` 的相对位置。运行环境需要 glibc 2.39 或以上版本、libgcc 和 zlib。运行 `cli/tipseek --version` 检查安装。
+[下载 v1.8.5 Linux x86_64 预编译包](https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.5/TipSeek-v1.8.5-linux-x86_64.tar.gz)，解压后保留 `cli/` 和 `optional/` 的相对位置。运行环境需要 glibc 2.39 或以上版本、libgcc 和 zlib。运行 `cli/tipseek --version` 检查安装。
 
 从源码构建时，先安装 [rustup](https://rustup.rs/)、C/C++ 编译器和 zlib 开发文件，再在仓库根目录运行以下命令。详见[安装与依赖](docs/zh/installation.md)。
 
@@ -29,7 +29,7 @@ cli/tipseek --version
 
 ## 快速开始
 
-在包含 `cli/` 和 `examples/` 的目录中任选一条命令。v1.8.4 系列开始随包提供示例。每套[示例](examples/README.md#zh)都使用随附的合成数据，在独立目录生成结果并逐字节核对。前两套只需 TipSeek 和常用命令行工具，第三套还需 miniprot 0.18-r281。
+在包含 `cli/` 和 `examples/` 的目录中任选一条命令。每套[示例](examples/README.md#zh)都使用随附的合成数据，在独立目录生成结果并逐字节核对。前两套只需 TipSeek 和常用命令行工具，第三套还需 miniprot 0.18-r281。
 
 ```bash
 bash examples/01_UCE/run.sh
@@ -45,6 +45,12 @@ cli/tipseek uce -f samples.tsv -r probes -o uce_out -p auto --flank-stats
 ```
 
 先查看 `uce_out/sample_summary.tsv` 中各样本的回收率，再查看 `uce_out/uce_flanks.tsv` 中每个靶标的左右侧翼长度。[UCE 教程](docs/zh/workflows/uce.md)
+
+从已有结果生成[离线 HTML 报告](docs/zh/report.md)。可查看多样品热图、筛选 SCO 家族并导出矩阵，无需重跑分析。
+
+```bash
+cli/tipseek report -i uce_out -o uce.html
+```
 
 ## 选择工作流
 

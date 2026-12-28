@@ -1,6 +1,6 @@
 # Output Files
 
-[中文](../ZH_CN/output.md) · [project overview](../../README.md) · [command-line guide](command_line.md) · [Workflow guides](../../docs/en/index.md)
+[中文](../ZH_CN/output.md) · [project overview](../../README.md) · [command-line guide](command_line.md) · [Workflow guides](../../docs/en/index.md) · [Offline HTML report](../../docs/en/report.md)
 
 This document describes the main TipSeek output paths. Workflow-specific audit columns and biological acceptance boundaries are documented in the linked workflow guides. The [integrated schematic](../../docs/assets/tipseek-vs-geneminer2-innovations.png) shows how the major routes relate.
 

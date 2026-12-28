@@ -7,6 +7,7 @@ mod integrity;
 mod interface;
 mod performance;
 mod profile_spans;
+mod report;
 mod rescue_qc;
 mod resources;
 mod sco;
@@ -7575,6 +7576,7 @@ fn dispatch(args: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
     match args[0].as_str() {
+        "report" => report::execute(&args[1..]),
         "sco" => sco::execute(&args[1..]),
         "export-annotation" => run(&components()?, "gene_workflow", &args),
         "export-fastq" => export_fastq(&args[1..]),

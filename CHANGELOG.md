@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.8.5 — Offline HTML reports and sample heatmaps
+
+- Use `tipseek report -i RUN_DIR -o report.html` to summarize existing workflow outputs in a single interactive file. See the [report guide](docs/en/report.md) for supported tables, metric definitions and privacy considerations.
+- Explore sample-by-locus heatmaps, shared loci, flank retention and SCO cutoffs. Use `--compare` with Standard input and Sensitive output to compare matched records. Export matrices, locus lists and visible heatmaps offline.
+- The report reads completed results without changing the analysis files. Recovery algorithms, worker allocation and existing output formats are unchanged from v1.8.4.
+
 ## v1.8.4 — Runnable examples and bilingual workflow guides
 
 - Start with [three offline examples](examples/README.md) for UCE, Gene and Exon/SCO. They include synthetic paired reads, references and expected files. The Exon/SCO example requires miniprot 0.18-r281.

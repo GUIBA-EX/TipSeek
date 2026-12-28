@@ -18,7 +18,7 @@ TipSeek recovers ultraconserved elements (UCEs) and their flanking sequences, nu
 
 ## Installation
 
-[Download the v1.8.4 Linux x86_64 package](https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.4/TipSeek-v1.8.4-linux-x86_64.tar.gz), extract it and keep `cli/` and `optional/` together. It requires glibc 2.39 or later, libgcc and zlib. Check the installation with `cli/tipseek --version`.
+[Download the v1.8.5 Linux x86_64 package](https://github.com/GUIBA-EX/TipSeek/releases/download/v1.8.5/TipSeek-v1.8.5-linux-x86_64.tar.gz), extract it and keep `cli/` and `optional/` together. It requires glibc 2.39 or later, libgcc and zlib. Check the installation with `cli/tipseek --version`.
 
 To build from source, install [rustup](https://rustup.rs/), a C/C++ compiler and zlib development files. From the repository root, run the commands below. See [installation and dependencies](docs/en/installation.md).
 
@@ -29,7 +29,7 @@ cli/tipseek --version
 
 ## Quick start
 
-Run any of these [examples](examples/README.md) from the directory containing `cli/` and `examples/`. Examples ship with the v1.8.4 series. Each uses bundled synthetic reads, creates a fresh directory and checks selected outputs byte for byte. The first two need only TipSeek and standard shell utilities. The third also needs miniprot 0.18-r281.
+Run any of these [examples](examples/README.md) from the directory containing `cli/` and `examples/`. Each uses bundled synthetic reads, creates a fresh directory and checks selected outputs byte for byte. The first two need only TipSeek and standard shell utilities. The third also needs miniprot 0.18-r281.
 
 ```bash
 bash examples/01_UCE/run.sh
@@ -45,6 +45,12 @@ cli/tipseek uce -f samples.tsv -r probes -o uce_out -p auto --flank-stats
 ```
 
 Read `uce_out/sample_summary.tsv` for recovery by sample and `uce_out/uce_flanks.tsv` for the two flank lengths per locus. [UCE tutorial](docs/en/workflows/uce.md)
+
+Generate an [offline HTML report](docs/en/report.md) from existing results. Compare samples in a heatmap, filter SCO families and export the selected matrix without rerunning the analysis.
+
+```bash
+cli/tipseek report -i uce_out -o uce.html
+```
 
 ## Choose a workflow
 
