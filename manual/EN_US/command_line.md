@@ -1,8 +1,8 @@
 # TipSeek Command-Line Guide
 
-[中文](../ZH_CN/command_line.md) · [project overview](../../README.md) · [output guide](output.md)
+[中文](../ZH_CN/command_line.md) · [project overview](../../README.md) · [output guide](output.md) · [Workflow guides](../../docs/en/index.md)
 
-TipSeek is a Rust-native command-line toolkit for reference-guided gene and UCE recovery, exon/intron annotation, animal mitochondrial assembly, RAD augmentation, marker profiling, population analysis, and conservative repeatome analysis. This repository does not include a GUI or bundled demonstration data. The [integrated schematic](../../docs/assets/tipseek-vs-geneminer2-innovations.png) summarizes the additions beyond the GeneMiner2-derived gene-recovery core.
+TipSeek is a Rust-native command-line toolkit for reference-guided gene and UCE recovery, exon/intron annotation, animal mitochondrial assembly, RAD augmentation, marker profiling, population analysis, and conservative repeatome analysis. Try the [three runnable examples](../../examples/README.md) with synthetic reads and expected outputs. The [integrated schematic](../../docs/assets/tipseek-vs-geneminer2-innovations.png) summarizes the additions beyond the GeneMiner2-derived gene-recovery core.
 
 ## 1. Building from source
 
@@ -43,7 +43,7 @@ Population executables are located through `PATH` by default. Override them indi
 ```bash
 git clone --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
-cargo run -p xtask -- build
+cargo run --locked -p xtask -- build
 ```
 
 The generated entry point is:
@@ -147,7 +147,7 @@ The Linux package automatically enables [miniprot Batch V5](../../docs/exon_EN.m
 
 <a id="workflow-shortcuts"></a>
 
-### Workflow shortcuts in v1.8.3
+### Workflow shortcuts
 
 Use `--workflow-profile` with `gene`, `exon`, `uce` or `sco` to [inspect timings, memory use, storage and cache activity](output.md#performance).
 
@@ -359,7 +359,7 @@ cli/tipseek stats \
 
 ## 7. Parameter reference
 
-The tables below list the main public options and current defaults. In v1.8.3, run `cli/tipseek --help-all` for the complete option index.
+The tables below list the main public options and current defaults. Run `cli/tipseek --help-all` for the complete option index.
 
 ### 7.1 General input and parallelism
 

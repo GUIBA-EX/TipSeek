@@ -1,6 +1,6 @@
 # Gene family 恢复与系统发育解析
 
-[English](gene_EN.md) · [Exon 注释](exon_ZH.md) · [命令行指南](../manual/ZH_CN/command_line.md)
+[English](gene_EN.md) · [Exon 注释](exon_ZH.md) · [命令行指南](../manual/ZH_CN/command_line.md) · [快速入门](zh/workflows/gene.md)
 
 默认 `gene` 模式根据多物种核酸 bait 恢复核基因家族候选 contig。候选数是组装证据，**不是**等位基因数或真实生物学拷贝数估计。
 

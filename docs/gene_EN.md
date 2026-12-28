@@ -1,6 +1,6 @@
 # Gene-family recovery and phylogenetic resolution
 
-[中文](gene_ZH.md) · [exon annotation](exon_EN.md) · [command-line guide](../manual/EN_US/command_line.md)
+[中文](gene_ZH.md) · [exon annotation](exon_EN.md) · [command-line guide](../manual/EN_US/command_line.md) · [Quick start](en/workflows/gene.md)
 
 The default `gene` mode recovers candidate contigs for nuclear gene families defined by multi-species nucleotide baits. Candidate count is assembly evidence, **not** an allele count or biological copy-number estimate.
 

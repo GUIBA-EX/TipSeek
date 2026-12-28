@@ -1,0 +1,8 @@
+##gff-version 3
+candidate_1	TipSeek	gene	156	1155	1555	+	.	ID=1_Demo.sco1.candidate_1.model_1.gene;family=sco1
+candidate_1	TipSeek	mRNA	156	1155	1555	+	.	ID=1_Demo.sco1.candidate_1.model_1.mrna;Parent=1_Demo.sco1.candidate_1.model_1.gene;protein_reference=ref__auto1;state=complete
+candidate_1	TipSeek	exon	156	605	.	+	.	ID=1_Demo.sco1.candidate_1.model_1.mrna.exon1;Parent=1_Demo.sco1.candidate_1.model_1.mrna
+candidate_1	TipSeek	CDS	156	605	1555	+	0	ID=1_Demo.sco1.candidate_1.model_1.mrna.cds1;Parent=1_Demo.sco1.candidate_1.model_1.mrna
+candidate_1	TipSeek	exon	706	1155	.	+	.	ID=1_Demo.sco1.candidate_1.model_1.mrna.exon2;Parent=1_Demo.sco1.candidate_1.model_1.mrna
+candidate_1	TipSeek	CDS	706	1155	1555	+	0	ID=1_Demo.sco1.candidate_1.model_1.mrna.cds2;Parent=1_Demo.sco1.candidate_1.model_1.mrna
+candidate_1	TipSeek	intron	606	705	.	+	.	ID=1_Demo.sco1.candidate_1.model_1.mrna.intron1;Parent=1_Demo.sco1.candidate_1.model_1.mrna;donor=GT;acceptor=AG;splice_class=major

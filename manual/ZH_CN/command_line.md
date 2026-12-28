@@ -1,8 +1,8 @@
 # TipSeek 命令行指南
 
-[English](../EN_US/command_line.md) · [项目总览](../../README_ZH.md) · [输出说明](output.md)
+[English](../EN_US/command_line.md) · [项目总览](../../README_ZH.md) · [输出说明](output.md) · [工作流指南](../../docs/zh/index.md)
 
-TipSeek 是 Rust 原生的参考引导 gene 与 UCE 恢复、exon/intron 注释、动物线粒体组装、RAD 补充、marker profiling、群体分析和保守 repeatome 分析工具。本仓库不包含 GUI 或内置演示数据。[综合示意图](../../docs/assets/tipseek-vs-geneminer2-innovations.png)概括了相对于 GeneMiner2 衍生 gene-recovery 核心的扩展。
+TipSeek 是 Rust 原生的参考引导 gene 与 UCE 恢复、exon/intron 注释、动物线粒体组装、RAD 补充、marker profiling、群体分析和保守 repeatome 分析工具。[三套可运行示例](../../examples/README.md#zh)附有合成读段和预期输出。[综合示意图](../../docs/assets/tipseek-vs-geneminer2-innovations.png)概括了相对于 GeneMiner2 衍生 gene-recovery 核心的扩展。
 
 ## 1. 从源码构建
 
@@ -43,7 +43,7 @@ population 外部程序默认从 `PATH` 查找，也可通过 `--population-mini
 ```bash
 git clone --depth 1 https://github.com/GUIBA-EX/TipSeek.git
 cd TipSeek
-cargo run -p xtask -- build
+cargo run --locked -p xtask -- build
 ```
 
 构建后的统一入口为：
@@ -147,7 +147,7 @@ Linux 预编译包会自动启用 [miniprot Batch V5](../../docs/exon_ZH.md#可�
 
 <a id="workflow-shortcuts"></a>
 
-### v1.8.3 工作流简写
+### 工作流简写
 
 在 `gene`、`exon`、`uce` 或 `sco` 命令中加上 `--workflow-profile`，可[查看耗时、内存、磁盘和缓存统计](output.md#performance)。
 
@@ -359,7 +359,7 @@ cli/tipseek stats \
 
 ## 7. 参数参考
 
-以下列出主要公开参数及当前默认值。v1.8.3 可用 `cli/tipseek --help-all` 查看完整参数索引。
+以下列出主要公开参数及当前默认值。可用 `cli/tipseek --help-all` 查看完整参数索引。
 
 ### 7.1 通用输入与并行
 

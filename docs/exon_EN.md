@@ -1,6 +1,6 @@
 # Exon/intron annotation
 
-[中文](exon_ZH.md) · [gene workflow](gene_EN.md) · [command-line guide](../manual/EN_US/command_line.md)
+[中文](exon_ZH.md) · [gene workflow](gene_EN.md) · [command-line guide](../manual/EN_US/command_line.md) · [Quick start](en/workflows/exon.md) · [SCO](en/workflows/sco.md)
 
 `--assembly-mode exon` extends the default gene-family recovery workflow with protein-guided exon/intron annotation. By default it derives protein references directly from coding nucleotide baits, so separate `.faa` files are not required; external proteins remain an optional override. This mode is not for UCEs.
 
@@ -87,7 +87,7 @@ TipSeek moves private GFF3 and raw alignment directories as units and checks ind
 
 ### Linux binary package
 
-Install miniprot 0.18-r281 separately. The v1.8.3 Linux package uses `optional/tipseek-miniprot-batch` (V5) by default and includes `optional/tipseek-miniprot-batch-v4` for retries. Keep `cli/` and `optional/` together. Older packages with a compatible V2, V3 or V4 helper still work.
+Install miniprot 0.18-r281 separately. The Linux package uses `optional/tipseek-miniprot-batch` (V5) by default and includes `optional/tipseek-miniprot-batch-v4` for retries. Keep `cli/` and `optional/` together. Older packages with a compatible V2, V3 or V4 helper still work.
 
 ### Source builds
 

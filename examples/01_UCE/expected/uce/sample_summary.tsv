@@ -1,0 +1,2 @@
+sample	reference_targets	accepted_loci	recovery_pct	median_contig_bp	not_recovered	rejected_loci	near_tie_loci	rescue_net_bp	measured_loci	median_left_bp	median_right_bp	flanks_ge100	flanks_ge250	bilateral_loci
+1_Demo	1	1	100.0000	662	0	0	0	0	1	171	161	2	0	1

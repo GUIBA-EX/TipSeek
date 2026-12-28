@@ -1,0 +1,2 @@
+sample	family_id	protein_reference	length_nt	observed_nt	missing_nt	conflict_nt	projected_models	unmappable_models	status	cross_reference_models	coordinate_conflict_codons	reference_selection	dominated_models
+1_Demo	sco1	ref__auto1	900	900	0	0	1	0	reference_coordinate_composite	0	0	identity_weighted_unique_residue_support	0

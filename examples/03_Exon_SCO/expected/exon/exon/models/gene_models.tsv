@@ -1,0 +1,2 @@
+sample	family_id	candidate	model	protein_reference	query_length_aa	query_start_aa	query_end_aa	protein_coverage	alignment_score	identity	positive	strand	genomic_start	genomic_end	frameshifts	internal_stops	exon_count	intron_count	cds_length	protein_length	gene_length	five_prime_trim_nt	three_prime_trim_nt	state	qc_flags	competition_group	selected	eligible_for_resolve
+1_Demo	sco1	candidate_1	model_1	ref__auto1	299	0	299	1.000000	1555	1.000000	1.000000	+	156	1155	0	0	2	1	900	300	1000	0	0	complete		1	1	1

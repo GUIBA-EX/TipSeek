@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.8.4 — Runnable examples and bilingual workflow guides
+
+- Start with [three offline examples](examples/README.md) for UCE, Gene and Exon/SCO. They include synthetic paired reads, references and expected files. The Exon/SCO example requires miniprot 0.18-r281.
+- Browse all ten workflows in [English](docs/en/index.md) or [中文](docs/zh/index.md). The detailed guides, figures and command reference remain at their existing paths.
+- The [Linux packaging script](docs/development/release.md) tests the unpacked archive, including V5, V4 and individual miniprot calls. CI checks documentation and runs the examples. No changes to algorithms, CLI parameters, worker allocation or output formats.
+
 ## v1.8.3 — Faster Exon annotation with miniprot Batch V5
 
 - Batch V5 reuses sorted protein seeds within a family batch. Target seeds are reused only for the same candidate, strand and exact interval. Refinement joins matching seed groups and preserves the original occurrence cutoff, anchor ordering and scoring.

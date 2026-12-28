@@ -1,0 +1,4 @@
+sample	family_id	candidate	model	segment_index	kind	target_start	target_end	strand	phase	length	donor	acceptor	splice_class	observed
+1_Demo	sco1	candidate_1	model_1	1	cds_exon	156	605	+	0	450				1
+1_Demo	sco1	candidate_1	model_1	2	cds_exon	706	1155	+	0	450				1
+1_Demo	sco1	candidate_1	model_1	1	intron	606	705	+	.	100	GT	AG	major	1

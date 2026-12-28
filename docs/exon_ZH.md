@@ -1,6 +1,6 @@
 # Exon/intron 注释
 
-[English](exon_EN.md) · [Gene 工作流](gene_ZH.md) · [命令行指南](../manual/ZH_CN/command_line.md)
+[English](exon_EN.md) · [Gene 工作流](gene_ZH.md) · [命令行指南](../manual/ZH_CN/command_line.md) · [快速入门](zh/workflows/exon.md) · [SCO](zh/workflows/sco.md)
 
 `--assembly-mode exon` 在默认 gene family 恢复流程之后增加蛋白引导的 exon/intron 注释。默认直接从 coding 核酸 bait 推导蛋白参考，不要求另备 `.faa`；外部蛋白可作为可选覆盖。该模式不用于 UCE。
 
@@ -87,7 +87,7 @@ TIPSEEK_SCO_PROFILE=1 cli/tipseek sco --run exon_output -o sco_standard -p 16
 
 ### Linux 预编译包
 
-请单独安装 miniprot 0.18-r281。v1.8.3 Linux 预编译包默认使用 `optional/tipseek-miniprot-batch`（V5），并提供 `optional/tipseek-miniprot-batch-v4` 用于回退。请保留 `cli/` 与 `optional/` 的相对位置。已有的 V2、V3 和 V4 组件仍可使用。
+请单独安装 miniprot 0.18-r281。Linux 预编译包默认使用 `optional/tipseek-miniprot-batch`（V5），并提供 `optional/tipseek-miniprot-batch-v4` 用于回退。请保留 `cli/` 与 `optional/` 的相对位置。已有的 V2、V3 和 V4 组件仍可使用。
 
 ### 从源码构建
 

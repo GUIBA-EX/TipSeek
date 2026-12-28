@@ -18,7 +18,7 @@ env:
 jobs:
   rust:
     name: Rust workspace
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@v1
@@ -32,6 +32,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Check documentation links and guide structure
+        run: python3 scripts/check_docs.py
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Check portable build before installing ISA-L
@@ -48,26 +50,28 @@ jobs:
         run: cargo test --locked --workspace
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Build distribution
-        run: cargo run -p xtask -- build
-      - name: Verify release metadata
+      - name: Build and verify the Linux archive, both batch helpers and all examples
+        shell: bash
         run: |
-          test -s cli/SHA256SUMS
-          test -s cli/SBOM.spdx.json
-      - name: Verify installed binaries, UCE recovery and SCO presets
-        run: |
-          (cd cli && sha256sum -c SHA256SUMS)
-          python3 scripts/check_distribution.py
+          args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$(cli/tipseek --version)" = "TipSeek ${GITHUB_REF_NAME#v}"
+            args+=(--tag "$GITHUB_REF_NAME")
           fi
-      - name: Compare TSR and GM2 on paired reads
-        run: python3 scripts/validate_tsr.py
-      - name: Check CLI entry point
-        run: cli/tipseek -h
+          python3 scripts/package_linux.py "${args[@]}"
+          cli/tipseek -h
+      - name: Save verified archive for release review
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: TipSeek-linux-x86_64
+          path: dist/TipSeek-v*-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
 
   apple:
     name: Apple silicon
+    # A release tag and master usually point at the same commit.
+    if: github.ref_type != 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -78,6 +82,10 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo run --locked -p xtask -- build
       - run: python3 scripts/check_distribution.py
+      - name: Run offline examples
+        run: |
+          bash examples/01_UCE/run.sh "$RUNNER_TEMP/uce-demo"
+          bash examples/02_Gene/run.sh "$RUNNER_TEMP/gene-demo"
 
   dependencies:
     name: Dependency policy

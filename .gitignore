@@ -42,7 +42,11 @@ output/
 outputs/
 results/
 validation/
+tipseek-demo.*/
 
 # Local vendored checkouts and downloaded test fixtures (too large / nested repos, never committed)
 third_party/
 tests/data/
+
+# Checked reference output shipped with the UCE tutorial.
+!examples/01_UCE/expected/uce/1_Demo/results/

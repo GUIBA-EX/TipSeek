@@ -1,0 +1,6 @@
+##gff-version 3
+##PAF	ref__auto1	299	0	299	+	TSK000001	1311	155	1152	897	897	0	AS:i:1555	ms:i:1600	np:i:299	fs:i:0	st:i:0	da:i:0	do:i:0	cg:Z:150M100N149M	cs:Z::150~gt100ag:149
+TSK000001	miniprot	mRNA	156	1155	1600	+	.	ID=MP000001;Rank=1;Identity=1.0000;Positive=1.0000;Target=ref__auto1 1 299
+TSK000001	miniprot	CDS	156	605	792	+	0	Parent=MP000001;Rank=1;Identity=1.0000;Target=ref__auto1 1 150
+TSK000001	miniprot	CDS	706	1155	808	+	0	Parent=MP000001;Rank=1;Identity=1.0000;Target=ref__auto1 151 299
+TSK000001	miniprot	stop_codon	1153	1155	0	+	0	Parent=MP000001;Rank=1
